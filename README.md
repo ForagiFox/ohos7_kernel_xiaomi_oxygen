@@ -1,34 +1,55 @@
-# file-upload — Prebuilt Recovery, Kernel & lk2nd Test Images
+# file-upload — Prebuilt Recovery, Oniro 7.0 & Kernel Test Images
 
-Prebuilt artifacts from `main` (Linux `6.6.12-ohos7-oxygen` + standalone OpenHarmony 7.0 mini recovery) and `msm8916-mainline/lk2nd` (`de1b35f`) for **Xiaomi Mi Max 2 (`oxygen` / MSM8953)**.
+Prebuilt test artifacts for **Xiaomi Mi Max 2 (`oxygen` / MSM8953)** from:
+- Kernel `main` (`ed4366511`): Linux `6.6.12-ohos7-oxygen` with `ACCESS_TOKENID` (+ quiet foreign ioctl patch), `HILOG`, `HIEVENT`, `HISYSEVENT`, `HUNGTASK`, `ZEROHUNG`, `BINDER_SENDER_INFO`, `ASHMEM`, `HMDFS_FS`, `DMABUF_HEAPS`, built-in `DRM_MSM=y`, built-in `xiaomi,oxygen-r61322-auo` & `xiaomi,oxygen-r63350-tianma` panels, `FB_SIMPLE=y`, `QCOM_LABIBB=y`, `QCOM_WLED=y`, `QCOM_PON=y`, `PSTORE_RAM=y`.
+- Userspace: [`eclipse-oniro4openharmony/device_board_oniro` `v7.0.7`](https://github.com/eclipse-oniro4openharmony/device_board_oniro/releases/tag/v7.0.7) (`oniro_emulator_arm64.zip`).
+- Firmware: [`KnoyanMitsu/firmware-xiaomi-oxygen`](https://github.com/KnoyanMitsu/firmware-xiaomi-oxygen).
+- ALSA UCM2: [`msm8953-mainline/alsa-ucm-conf`](https://github.com/msm8953-mainline/alsa-ucm-conf).
+- Secondary bootloader: `msm8916-mainline/lk2nd` (`de1b35f`).
 
 ## Files
-- `lk2nd-msm8953.img` — secondary bootloader (`msm8916-mainline/lk2nd` `de1b35f`, includes `xiaomi,oxygen` DTS & AUO/Tianma panel detection, **364 KiB**)
-- `ohos7-recovery-oxygen.img` — Android boot image v0 (`Image.gz-dtb` + `updater-ramdisk.cpio.gz`, **14.04 MiB**)
-  - Cmdline: `console=tty0 loglevel=7 ignore_loglevel lk2nd.pass-ramoops=zap rdinit=/init`
-  - Removed `earlycon=msm_serial_dm,0x78af000` (because `serial@78af000` is `status = "disabled"` on `oxygen`)
-- `updater-ramdisk.cpio.gz` — standalone static ARM64 Harmony-style recovery ramdisk (**304 KB**)
-- `Image.gz` — compressed ARM64 kernel (`CONFIG_FB_SIMPLE=y`, `CONFIG_REGULATOR_QCOM_LABIBB=y`, `CONFIG_BACKLIGHT_QCOM_WLED=y`, `CONFIG_POWER_RESET_QCOM_PON=y`, `CONFIG_PSTORE_RAM=y`)
-- `msm8953-xiaomi-oxygen.dtb` — backported device tree for Xiaomi Mi Max 2 (`oxygen`)
-- `SHA256SUMS.txt` — checksums
+| File | Size | Description |
+|---|---:|---|
+| `lk2nd-msm8953.img` | 364 KiB | Chainloaded bootloader (recommended for large ramdisks / `ramoops`) |
+| `ohos7-recovery-oxygen.img` | 14.75 MiB | Updated kernel + Harmony-style mini recovery UI (RAM boot) |
+| `ohos7-oniro-updater-oxygen.img` | 35.64 MiB | Updated kernel + **official Oniro `v7.0.7` ARM64 `updater.img`** + oxygen GPU/WCNSS firmware (RAM boot) |
+| `ohos7-oniro-boot-oxygen.img` | 17.23 MiB | Updated kernel + Oniro `v7.0.7` ARM64 `ramdisk.img` + oxygen firmware (mounts `system`, `vendor`, `misc` from eMMC) |
+| `oxygen-firmware-ucm.tar.gz` | 82 KiB | Firmware + `ucm2/Xiaomi/oxygen` + HDF/init/param overlay for patching Oniro's `vendor.img` |
+| `updater-ramdisk.cpio.gz` | 304 KiB | Standalone Harmony-style mini recovery ramdisk |
+| `Image.gz` | 15 MiB | Compressed ARM64 kernel (`image_size` = 43.69 MiB uncompressed) |
+| `msm8953-xiaomi-oxygen.dtb` | 64 KiB | Backported Mi Max 2 (`oxygen`) device tree |
+| `SHA256SUMS.txt` | — | SHA-256 checksums for all files |
 
-## Safe Testing (RAM boot only — chainload via `lk2nd`)
-Requires unlocked bootloader. Do **not** `fastboot flash` before confirming everything boots cleanly in RAM:
+## Safe Morning Testing (RAM Boot Only)
+Do **not** `fastboot flash` anything before confirming boot behavior in RAM.
 
-1. Boot into **stock Xiaomi fastboot** (power off, hold `Vol Down + Power`).
-2. Chainload `lk2nd` into RAM:
-   ```bash
-   fastboot boot lk2nd-msm8953.img
-   ```
-3. Once the **lk2nd fastboot menu** appears, boot the recovery image into RAM:
-   ```bash
-   fastboot boot ohos7-recovery-oxygen.img
-   ```
+### 1. Retest updated kernel with mini recovery
+```bash
+fastboot boot ohos7-recovery-oxygen.img
+```
 
-## If It Still Reboots (Capture Crash Log via `ramoops`)
-1. Enter stock fastboot and run `fastboot boot lk2nd-msm8953.img`.
-2. In `lk2nd` fastboot menu, dump the previous boot console log:
-   ```bash
-   fastboot oem ramoops console && fastboot get_staged console.txt
-   fastboot oem ramoops dump && fastboot get_staged dump.bin
-   ```
+### 2. Test official Oniro `v7.0.7` ARM64 `updater` (RAM-only, no eMMC changes)
+Use **`lk2nd-msm8953.img`** first so `ramdisk` is placed safely at `0x83600000` (above the `43.69 MiB` uncompressed kernel):
+```bash
+fastboot boot lk2nd-msm8953.img
+# once lk2nd fastboot menu appears:
+fastboot boot ohos7-oniro-updater-oxygen.img
+```
+
+### 3. Capture crash log if anything reboots
+```bash
+fastboot boot lk2nd-msm8953.img
+fastboot oem ramoops console && fastboot get_staged console.txt
+```
+
+### 4. Patching Oniro's `vendor.img` (for future full system boot)
+`system.img` (~1.73 GiB used / 3.0 GiB) and `vendor.img` (~165 MiB used / 500 MiB) from `oniro_emulator_arm64.zip` are too large for git. On your PC, download `oniro_emulator_arm64.zip` (`v7.0.7`) and run:
+```bash
+./oniro/patch_oniro_vendor.sh images/vendor.img oxygen-firmware-ucm.tar.gz vendor-oxygen.img
+```
+(Scripts live on branch `main` under [`oniro/`](https://github.com/ForagiFox/ohos7_kernel_xiaomi_oxygen/tree/main/oniro).)
+
+> **Known limitations (honest status):**
+> - Verified in QEMU ARM64: `[AUTOTEST] Result: PASS` (`hmdfs`, `ashmem`, `hilog`, `bbox`, `access_token_id`, `hungtask`, `BINDER_FEATURE_SET=0x5`).
+> - Full out-of-tree `drivers_hdf_core` (`CONFIG_DRIVERS_HDF=y`) is **not** yet ported into this kernel; `ohos7-oniro-boot-oxygen.img` also expects `/dev/block/platform/soc/7824900.sdhci/by-name/{system,vendor,misc}` partitions (non-Treble Mi Max 2 normally has `cust` instead of `vendor`).
+> - Audio (`alsa_paths.json`), Wi-Fi (`wcn36xx`), Bluetooth, touchscreen (`ft5406_ts`), and sensors (`sensor-config` lacks `oxygen`) still need hardware bring-up.
