@@ -37,7 +37,7 @@ if [[ -n "${KERNEL_IMAGE:-}" && -f "${KERNEL_IMAGE}" ]]; then
   python3 "$SCRIPT_DIR/mk_bootimg.py" \
     --kernel "$KERNEL_PAYLOAD" \
     --ramdisk "$OUT_DIR/updater-ramdisk.cpio.gz" \
-    --cmdline "${BOOT_CMDLINE:-console=ttyMSM0,115200n8 earlycon=msm_serial_dm,0x78af000 rdinit=/init}" \
+    --cmdline "${BOOT_CMDLINE:-console=tty0 loglevel=7 ignore_loglevel lk2nd.pass-ramoops=zap rdinit=/init}" \
     --board "oxygen" \
     --base 0x80000000 \
     --pagesize 2048 \
