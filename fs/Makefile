@@ -68,6 +68,7 @@ obj-$(CONFIG_EXT4_FS)		+= ext4/
 # by giving the rootfstype= parameter.
 obj-$(CONFIG_EXT2_FS)		+= ext2/
 obj-$(CONFIG_JBD2)		+= jbd2/
+obj-$(CONFIG_HMDFS_FS)		+= hmdfs/
 obj-$(CONFIG_CRAMFS)		+= cramfs/
 obj-$(CONFIG_SQUASHFS)		+= squashfs/
 obj-y				+= ramfs/

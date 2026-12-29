@@ -1,0 +1,4 @@
+# Xiaomi Mi Max 2 (oxygen / MSM8953) fstab for Oniro 7.0
+# NOTE: Adjust /dev/block/platform/soc/7824900.sdhci/by-name/userdata if you use an SD card image instead.
+#<src>                                                       <mnt_point> <type>    <mnt_flags and options>                  <fs_mgr_flags>
+/dev/block/platform/soc/7824900.sdhci/by-name/userdata       /data       ext4     discard,noatime,nosuid,nodev,usrquota    wait,check,quota

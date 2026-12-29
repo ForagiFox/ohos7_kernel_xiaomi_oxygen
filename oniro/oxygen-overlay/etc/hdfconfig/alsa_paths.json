@@ -1,0 +1,84 @@
+{
+    "hdf_audio_codec_primary_dev0": [
+        {
+            "deep-buffer-playback": [
+                {
+                    "Speaker": [
+                        { "name": "PRI_MI2S_RX Audio Mixer MultiMedia1", "value": 1 },
+                        { "name": "SPK DAC Switch", "value": 1 },
+                        { "name": "RX3 MIX1 INP1", "value": "RX1" },
+                        { "name": "RX3 Digital Volume", "value": 84 }
+                    ],
+                    "headphones": [
+                        { "name": "PRI_MI2S_RX Audio Mixer MultiMedia1", "value": 1 },
+                        { "name": "RX1 MIX1 INP1", "value": "RX1" },
+                        { "name": "RX2 MIX1 INP1", "value": "RX2" },
+                        { "name": "RDAC2 MUX", "value": "RX2" },
+                        { "name": "HPHL", "value": 1 },
+                        { "name": "HPHR", "value": 1 },
+                        { "name": "RX1 Digital Volume", "value": 84 },
+                        { "name": "RX2 Digital Volume", "value": 84 }
+                    ],
+                    "mic": [
+                        { "name": "MultiMedia2 Mixer TERT_MI2S_TX", "value": 1 },
+                        { "name": "DEC1 MUX", "value": "ADC1" },
+                        { "name": "CIC1 MUX", "value": "AMIC" },
+                        { "name": "ADC1 Volume", "value": 8 }
+                    ]
+                }
+            ],
+            "low-latency-communication": [
+                {
+                    "Speaker": [
+                        { "name": "PRI_MI2S_RX Audio Mixer MultiMedia1", "value": 1 },
+                        { "name": "SPK DAC Switch", "value": 1 },
+                        { "name": "RX3 MIX1 INP1", "value": "RX1" }
+                    ],
+                    "headphones": [
+                        { "name": "PRI_MI2S_RX Audio Mixer MultiMedia1", "value": 1 },
+                        { "name": "RX1 MIX1 INP1", "value": "RX1" },
+                        { "name": "RX2 MIX1 INP1", "value": "RX2" },
+                        { "name": "RDAC2 MUX", "value": "RX2" },
+                        { "name": "HPHL", "value": 1 },
+                        { "name": "HPHR", "value": 1 }
+                    ],
+                    "mic": [
+                        { "name": "MultiMedia2 Mixer TERT_MI2S_TX", "value": 1 },
+                        { "name": "DEC1 MUX", "value": "ADC2" },
+                        { "name": "CIC1 MUX", "value": "AMIC" },
+                        { "name": "ADC2 MUX", "value": "INP2" },
+                        { "name": "ADC2 Volume", "value": 8 }
+                    ]
+                }
+            ],
+            "ringtone-playback": [
+                {
+                    "Speaker": [
+                        { "name": "PRI_MI2S_RX Audio Mixer MultiMedia1", "value": 1 },
+                        { "name": "SPK DAC Switch", "value": 1 },
+                        { "name": "RX3 MIX1 INP1", "value": "RX1" }
+                    ]
+                }
+            ],
+            "voice-call": [
+                {
+                    "Speaker": [
+                        { "name": "PRI_MI2S_RX Voice Mixer VoiceMMode1", "value": 1 },
+                        { "name": "SPK DAC Switch", "value": 1 },
+                        { "name": "RX3 MIX1 INP1", "value": "RX1" }
+                    ],
+                    "Headphones": [
+                        { "name": "PRI_MI2S_RX Voice Mixer VoiceMMode1", "value": 1 },
+                        { "name": "HPHL", "value": 1 },
+                        { "name": "HPHR", "value": 1 }
+                    ],
+                    "MIC": [
+                        { "name": "VoiceMMode1 Capture Mixer TERT_MI2S_TX", "value": 1 },
+                        { "name": "DEC1 MUX", "value": "ADC1" },
+                        { "name": "CIC1 MUX", "value": "AMIC" }
+                    ]
+                }
+            ]
+        }
+    ]
+}

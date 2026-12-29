@@ -317,6 +317,12 @@ static long access_tokenid_ioctl(struct file *file, unsigned int cmd,
 {
 	void __user *uarg = (void __user *)arg;
 
+	/* Not ours, e.g. TIOCGWINSZ from isatty() on a descriptor that happens
+	 * to be this device: report "not a tty" quietly instead of logging an
+	 * error for every call. */
+	if (_IOC_TYPE(cmd) != ACCESS_TOKEN_ID_IOCTL_BASE)
+		return -ENOTTY;
+
 	if (uarg == NULL) {
 		pr_err("%s: invalid user uarg\n", __func__);
 		return -EINVAL;

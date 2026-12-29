@@ -88,4 +88,6 @@ source "drivers/staging/zerohung/Kconfig"
 
 source "drivers/staging/hungtask/Kconfig"
 
+source "drivers/staging/android/Kconfig"
+
 endif # STAGING

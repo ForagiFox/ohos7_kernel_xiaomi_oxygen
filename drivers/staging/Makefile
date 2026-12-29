@@ -33,3 +33,4 @@ obj-$(CONFIG_HIEVENT)		+= hievent/
 obj-$(CONFIG_HISYSEVENT)	+= hisysevent/
 obj-$(CONFIG_DFX_ZEROHUNG)	+= zerohung/
 obj-$(CONFIG_DFX_HUNGTASK)	+= hungtask/
+obj-y				+= android/
