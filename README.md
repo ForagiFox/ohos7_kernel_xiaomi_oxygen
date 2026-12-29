@@ -69,6 +69,26 @@ Verified on `qemu-system-aarch64` (`-M virt -cpu cortex-a53 -m 512M -smp 2`) wit
 - `BINDER_FEATURE_SET` ioctl returns `0x5` (`ACCESS_TOKENID=1`, `SENDER_INFO=1`).
 - `/sys/kernel/hungtask/enable` sysfs node is present.
 
+## Mini Recovery (`recovery/`)
+A standalone static ARM64 recovery/updater (`ohos_recovery`) is included under `recovery/`, implementing the exact **OpenHarmony 7.0 `misc` partition layout** (`UpdateMessage` = 1120 B @ offset `0`, `UpdaterPara` = 256 B @ offset `1 MiB`) from `openharmony/update_updater` (`OpenHarmony-7.0-Release`):
+- `recovery/ohos_recovery.c` — ABI status check, `misc` read/clear/test-write, partition/mount listing, `dmesg` viewer, optional `/dev/fb0` recovery banner, interactive menu (`1`–`9`), built-in shell (`ohos-recovery #`), and `ohos.recovery.autotest=1` mode.
+- `recovery/build_recovery.sh` — compiles static `/init` and packs `updater-ramdisk.cpio.gz` (optionally packs `recovery.img` if `KERNEL_IMAGE` and `mkbootimg` are provided).
+- `recovery/mk_misc_img.py` — generates a 2 MiB raw OpenHarmony 7.0 `misc.img` for testing.
+
+```bash
+# Build recovery ramdisk (315 KB) and test misc.img
+OUT_DIR=recovery/out ./recovery/build_recovery.sh
+python3 recovery/mk_misc_img.py recovery/out/misc.img
+
+# Verify in QEMU ARM64
+qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -smp 2 -nographic -no-reboot \
+  -kernel out/arch/arm64/boot/Image.gz \
+  -initrd recovery/out/updater-ramdisk.cpio.gz \
+  -drive if=none,id=misc,file=recovery/out/misc.img,format=raw \
+  -device virtio-blk-device,drive=misc \
+  -append "console=ttyAMA0 rdinit=/init loglevel=3 selinux=0 ohos.misc=/dev/vda"
+```
+
 ## Boot & Status Notes
 - **`lk2nd` is required** as a secondary bootloader on Xiaomi Mi Max 2 (`oxygen`) so the mainline kernel receives the proper LCD panel compatible (`xiaomi,oxygen-r61322-auo` or `xiaomi,oxygen-r63350-tianma`).
 - **Scope:** This repository provides the Linux `6.6` kernel foundation with OpenHarmony 7.0 core kernel ABIs. Full OpenHarmony 7.0 bring-up additionally requires:
