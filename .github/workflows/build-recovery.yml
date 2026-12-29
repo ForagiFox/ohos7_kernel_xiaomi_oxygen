@@ -1,0 +1,79 @@
+name: Build Kernel & Recovery (oxygen / OHOS 7.0)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-oxygen-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & QEMU dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            flex bison bc cpio device-tree-compiler lz4 zstd \
+            libelf-dev libssl-dev libncurses-dev dwarves kmod rsync make \
+            python3 python3-pil qemu-system-arm fonts-liberation
+
+      - name: Restore kernel ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-ohos7-oxygen-${{ github.sha }}
+          restore-keys: |
+            ccache-ohos7-oxygen-
+
+      - name: Configure kernel
+        run: |
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            defconfig msm8953.config ohos7_oxygen.config
+
+      - name: Build Image.gz and msm8953-xiaomi-oxygen.dtb
+        run: |
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) \
+            Image.gz qcom/msm8953-xiaomi-oxygen.dtb
+
+      - name: Build ohos_recovery ramdisk & Android boot image (lk2nd)
+        run: |
+          OUT_DIR=recovery/out \
+          KERNEL_IMAGE=out/arch/arm64/boot/Image.gz \
+          DTB_IMAGE=out/arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dtb \
+            ./recovery/build_recovery.sh
+          sha256sum recovery/out/ohos7-recovery-oxygen.img > recovery/out/SHA256SUMS.txt
+          cat recovery/out/SHA256SUMS.txt
+
+      - name: Verify recovery & OpenHarmony 7.0 ABI in QEMU ARM64
+        run: |
+          python3 recovery/mk_misc_img.py recovery/out/misc.img
+          timeout 60 qemu-system-aarch64 \
+            -M virt -cpu cortex-a53 -m 512M -smp 2 \
+            -nographic -no-reboot \
+            -kernel out/arch/arm64/boot/Image.gz \
+            -initrd recovery/out/updater-ramdisk.cpio.gz \
+            -drive if=none,id=misc,file=recovery/out/misc.img,format=raw \
+            -device virtio-blk-device,drive=misc \
+            -append "console=ttyAMA0 rdinit=/init loglevel=3 selinux=0 ohos.misc=/dev/vda ohos.recovery.autotest=1" \
+            | tee recovery/out/qemu-autotest.log
+          grep -q "\[AUTOTEST\] Result: PASS" recovery/out/qemu-autotest.log
+
+      - name: Upload ohos7-recovery-oxygen.img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ohos7-recovery-oxygen
+          path: |
+            recovery/out/ohos7-recovery-oxygen.img
+            recovery/out/updater-ramdisk.cpio.gz
+            recovery/out/SHA256SUMS.txt
+            recovery/out/qemu-autotest.log
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dtb
