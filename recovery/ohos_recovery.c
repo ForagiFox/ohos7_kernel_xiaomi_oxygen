@@ -203,7 +203,6 @@ static const char *find_misc_device(void)
 		"/dev/block/by-name/misc",
 		"/dev/disk/by-partlabel/misc",
 		"/dev/vda",
-		"/dev/mmcblk0p20",
 		NULL
 	};
 	struct stat st;

@@ -73,15 +73,22 @@ Verified on `qemu-system-aarch64` (`-M virt -cpu cortex-a53 -m 512M -smp 2`) wit
 A standalone static ARM64 recovery/updater (`ohos_recovery`) is included under `recovery/`, implementing the exact **OpenHarmony 7.0 `misc` partition layout** (`UpdateMessage` = 1120 B @ offset `0`, `UpdaterPara` = 256 B @ offset `1 MiB`) from `openharmony/update_updater` (`OpenHarmony-7.0-Release`):
 - `recovery/ohos_recovery.c` — double-buffered anti-aliased `/dev/fb0` GUI (HarmonyOS-style light background, `OpenHarmony` wordmark, `Volume up/down to navigate...`, rounded pill buttons: `Update mode`, `Factory reset`, `Restart`, `Power off`), `evdev` hardware key + serial keyboard navigation, `Update mode` status card (`misc` + kernel ABI), built-in shell (`t` key or CLI fallback), and `ohos.recovery.autotest=1` mode.
 - `recovery/gen_font.py` & `recovery/ui_font.h` — build-time generator and embedded anti-aliased alpha font/wordmark atlas.
-- `recovery/build_recovery.sh` — compiles static `/init` (`-lm`) and packs `updater-ramdisk.cpio.gz` (`304 KB`, optionally packs `recovery.img` if `KERNEL_IMAGE` and `mkbootimg` are provided).
+- `recovery/build_recovery.sh` — compiles static `/init` (`-lm`) and packs `updater-ramdisk.cpio.gz` (`304 KB`). When `KERNEL_IMAGE` (and optional `DTB_IMAGE`) are provided, it appends the DTB and packs `ohos7-recovery-oxygen.img` using `mk_bootimg.py`.
+- `recovery/mk_bootimg.py` — dependency-free Android boot image v0 packer (`base=0x80000000`, `pagesize=2048`).
 - `recovery/mk_misc_img.py` — generates a 2 MiB raw OpenHarmony 7.0 `misc.img` for testing.
 
 ```bash
-# Build recovery ramdisk (315 KB) and test misc.img
-OUT_DIR=recovery/out ./recovery/build_recovery.sh
-python3 recovery/mk_misc_img.py recovery/out/misc.img
+# Build recovery ramdisk (304 KB) + Android boot image for lk2nd
+OUT_DIR=recovery/out \
+KERNEL_IMAGE=out/arch/arm64/boot/Image.gz \
+DTB_IMAGE=out/arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dtb \
+  ./recovery/build_recovery.sh
 
-# Verify in QEMU ARM64
+# Test safely in RAM on Mi Max 2 (requires unlocked bootloader + lk2nd)
+fastboot boot recovery/out/ohos7-recovery-oxygen.img
+
+# Generate test misc.img and verify in QEMU ARM64
+python3 recovery/mk_misc_img.py recovery/out/misc.img
 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -smp 2 -nographic -no-reboot \
   -kernel out/arch/arm64/boot/Image.gz \
   -initrd recovery/out/updater-ramdisk.cpio.gz \
