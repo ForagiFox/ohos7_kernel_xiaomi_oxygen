@@ -71,8 +71,9 @@ Verified on `qemu-system-aarch64` (`-M virt -cpu cortex-a53 -m 512M -smp 2`) wit
 
 ## Mini Recovery (`recovery/`)
 A standalone static ARM64 recovery/updater (`ohos_recovery`) is included under `recovery/`, implementing the exact **OpenHarmony 7.0 `misc` partition layout** (`UpdateMessage` = 1120 B @ offset `0`, `UpdaterPara` = 256 B @ offset `1 MiB`) from `openharmony/update_updater` (`OpenHarmony-7.0-Release`):
-- `recovery/ohos_recovery.c` — ABI status check, `misc` read/clear/test-write, partition/mount listing, `dmesg` viewer, optional `/dev/fb0` recovery banner, interactive menu (`1`–`9`), built-in shell (`ohos-recovery #`), and `ohos.recovery.autotest=1` mode.
-- `recovery/build_recovery.sh` — compiles static `/init` and packs `updater-ramdisk.cpio.gz` (optionally packs `recovery.img` if `KERNEL_IMAGE` and `mkbootimg` are provided).
+- `recovery/ohos_recovery.c` — double-buffered anti-aliased `/dev/fb0` GUI (HarmonyOS-style light background, `OpenHarmony` wordmark, `Volume up/down to navigate...`, rounded pill buttons: `Update mode`, `Factory reset`, `Restart`, `Power off`), `evdev` hardware key + serial keyboard navigation, `Update mode` status card (`misc` + kernel ABI), built-in shell (`t` key or CLI fallback), and `ohos.recovery.autotest=1` mode.
+- `recovery/gen_font.py` & `recovery/ui_font.h` — build-time generator and embedded anti-aliased alpha font/wordmark atlas.
+- `recovery/build_recovery.sh` — compiles static `/init` (`-lm`) and packs `updater-ramdisk.cpio.gz` (`304 KB`, optionally packs `recovery.img` if `KERNEL_IMAGE` and `mkbootimg` are provided).
 - `recovery/mk_misc_img.py` — generates a 2 MiB raw OpenHarmony 7.0 `misc.img` for testing.
 
 ```bash

@@ -9,9 +9,14 @@ STAGE_DIR="$OUT_DIR/initramfs"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"/{proc,sys,dev,tmp,mnt}
 
+if [[ ! -f "$SCRIPT_DIR/ui_font.h" ]]; then
+  echo "==> Generating embedded UI font header (ui_font.h)"
+  python3 "$SCRIPT_DIR/gen_font.py" "$SCRIPT_DIR/ui_font.h"
+fi
+
 echo "==> Compiling static ARM64 ohos_recovery (/init)"
 "$CC" -std=c11 -static -O2 -Wall -Wextra -Werror \
-  -o "$STAGE_DIR/init" "$SCRIPT_DIR/ohos_recovery.c"
+  -o "$STAGE_DIR/init" "$SCRIPT_DIR/ohos_recovery.c" -lm
 
 echo "==> Packing updater-ramdisk.cpio.gz"
 find "$STAGE_DIR" -mindepth 1 -printf "%P\n" | sort | \
