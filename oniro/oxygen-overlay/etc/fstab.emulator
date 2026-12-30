@@ -1,4 +1,4 @@
 # Xiaomi Mi Max 2 (oxygen / MSM8953) fstab for Oniro 7.0
 # Verified GPT partition map: misc=mmcblk0p43, cust(vendor)=mmcblk0p64, system=mmcblk0p65, userdata=mmcblk0p66
 #<src>                          <mnt_point> <type>    <mnt_flags and options>                  <fs_mgr_flags>
-/dev/block/mmcblk0p66          /data       ext4     discard,noatime,nosuid,nodev,usrquota    wait,check,quota
+/dev/block/mmcblk0p66          /data       ext4     discard,noatime,nosuid,nodev             wait,check
