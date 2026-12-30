@@ -13,9 +13,11 @@
  *    samgr "JoinWorkThread error" -> critical crash -> StopAllServices -> sysrq).
  */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,6 +278,221 @@ out:
     _exit(0);
 }
 
+static int write_sys_str(const char *path, const char *val)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    size_t len = strlen(val);
+    ssize_t w = write(fd, val, len);
+    int saved = errno;
+    close(fd);
+    if (w != (ssize_t)len) {
+        errno = saved;
+        return -1;
+    }
+    return 0;
+}
+
+static int find_first_udc(const char *udc_dir, char *out, size_t out_sz)
+{
+    DIR *d = opendir(udc_dir);
+    if (!d) {
+        return -1;
+    }
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') {
+            continue;
+        }
+        size_t len = strlen(de->d_name);
+        if (len > 0 && len < out_sz) {
+            memcpy(out, de->d_name, len + 1);
+            closedir(d);
+            return 0;
+        }
+    }
+    closedir(d);
+    return -1;
+}
+
+static pid_t find_hdcd_pid(const char *proc_base)
+{
+    DIR *d = opendir(proc_base);
+    if (!d) {
+        return -1;
+    }
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') {
+            continue;
+        }
+        char comm_path[256];
+        int n = snprintf(comm_path, sizeof(comm_path), "%s/%s/comm", proc_base, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(comm_path)) {
+            continue;
+        }
+        int fd = open(comm_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        char comm[32];
+        ssize_t r = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (r > 0) {
+            comm[r] = '\0';
+            if (strcmp(comm, "hdcd\n") == 0 || strcmp(comm, "hdcd") == 0) {
+                pid_t p = (pid_t)atoi(de->d_name);
+                closedir(d);
+                return p;
+            }
+        }
+    }
+    closedir(d);
+    return -1;
+}
+
+static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
+{
+    char udc_dir[160], udc_name[128], msg[320];
+    char cfg_root[160], g1[192], path[320];
+    char ffs_parent[192], ffs_hdc[224], ffs_ep1[256];
+
+    snprintf(udc_dir, sizeof(udc_dir), "%s/sys/class/udc", root_base);
+    udc_name[0] = '\0';
+    for (int i = 0; i < 80; i++) {
+        if (find_first_udc(udc_dir, udc_name, sizeof(udc_name)) == 0) {
+            break;
+        }
+        usleep(250000);
+    }
+    if (udc_name[0] == '\0') {
+        klog("<4>[oxygen_usb] no UDC found in /sys/class/udc (timeout)\n");
+        return;
+    }
+    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] found UDC: %s\n", udc_name);
+    klog(msg);
+
+    snprintf(cfg_root, sizeof(cfg_root), "%s/config", root_base);
+    (void)mkdir(cfg_root, 0755);
+    if (mount("configfs", cfg_root, "configfs", 0, NULL) != 0 && errno != EBUSY) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mount configfs failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
+
+    snprintf(g1, sizeof(g1), "%s/usb_gadget/g1", cfg_root);
+    (void)mkdir(g1, 0770);
+
+    snprintf(path, sizeof(path), "%s/idVendor", g1);
+    (void)write_sys_str(path, "0x12d1\n");
+    snprintf(path, sizeof(path), "%s/idProduct", g1);
+    (void)write_sys_str(path, "0x5000\n");
+    snprintf(path, sizeof(path), "%s/bcdDevice", g1);
+    (void)write_sys_str(path, "0x0223\n");
+    snprintf(path, sizeof(path), "%s/bcdUSB", g1);
+    (void)write_sys_str(path, "0x0200\n");
+    snprintf(path, sizeof(path), "%s/bDeviceClass", g1);
+    (void)write_sys_str(path, "0x00\n");
+    snprintf(path, sizeof(path), "%s/bDeviceSubClass", g1);
+    (void)write_sys_str(path, "0x00\n");
+    snprintf(path, sizeof(path), "%s/bDeviceProtocol", g1);
+    (void)write_sys_str(path, "0x00\n");
+
+    snprintf(path, sizeof(path), "%s/strings", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/strings/0x409", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/strings/0x409/serialnumber", g1);
+    (void)write_sys_str(path, "oxygen-ohos7\n");
+    snprintf(path, sizeof(path), "%s/strings/0x409/manufacturer", g1);
+    (void)write_sys_str(path, "Xiaomi\n");
+    snprintf(path, sizeof(path), "%s/strings/0x409/product", g1);
+    (void)write_sys_str(path, "Mi Max 2\n");
+
+    snprintf(path, sizeof(path), "%s/configs", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/configs/b.1", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/configs/b.1/strings", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/configs/b.1/strings/0x409", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/configs/b.1/strings/0x409/configuration", g1);
+    (void)write_sys_str(path, "hdc\n");
+    snprintf(path, sizeof(path), "%s/configs/b.1/MaxPower", g1);
+    (void)write_sys_str(path, "500\n");
+
+    snprintf(path, sizeof(path), "%s/functions", g1);
+    (void)mkdir(path, 0770);
+    snprintf(path, sizeof(path), "%s/functions/ffs.hdc", g1);
+    if (mkdir(path, 0770) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir ffs.hdc failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
+
+    snprintf(path, sizeof(path), "%s/configs/b.1/f1", g1);
+    (void)unlink(path);
+    if (symlink("../../functions/ffs.hdc", path) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] symlink f1->ffs.hdc failed errno=%d\n", errno);
+        klog(msg);
+    }
+
+    snprintf(ffs_parent, sizeof(ffs_parent), "%s/dev/usb-ffs", root_base);
+    snprintf(ffs_hdc, sizeof(ffs_hdc), "%s/hdc", ffs_parent);
+    (void)mkdir(ffs_parent, 0770);
+    (void)mkdir(ffs_hdc, 0770);
+    if (mount("hdc", ffs_hdc, "functionfs", 0, "uid=2000,gid=2000") != 0 && errno != EBUSY) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mount functionfs failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
+    klog("<5>[oxygen_usb] configfs g1 (12d1:5000) & /dev/usb-ffs/hdc ready\n");
+
+    /*
+     * Wait for hdcd to open /dev/usb-ffs/hdc/ep0 and write USB descriptors (creates ep1).
+     * If hdcd started before FunctionFS was mounted, restart it once after a short wait.
+     */
+    snprintf(ffs_ep1, sizeof(ffs_ep1), "%s/ep1", ffs_hdc);
+    int ep1_ready = 0;
+    int nudged_hdcd = 0;
+    for (int i = 0; i < 480; i++) {
+        struct stat st;
+        if (stat(ffs_ep1, &st) == 0) {
+            ep1_ready = 1;
+            break;
+        }
+        if (i == 60 && !nudged_hdcd) {
+            pid_t hp = find_hdcd_pid(proc_base);
+            if (hp > 0) {
+                snprintf(msg, sizeof(msg), "<5>[oxygen_usb] restarting hdcd (pid=%d) for ffs.hdc\n", (int)hp);
+                klog(msg);
+                (void)kill(hp, SIGTERM);
+                nudged_hdcd = 1;
+            }
+        }
+        usleep(250000);
+    }
+
+    if (!ep1_ready) {
+        klog("<4>[oxygen_usb] timeout waiting for /dev/usb-ffs/hdc/ep1 (enable USB debugging or persist.hdc.mode.usb=enable)\n");
+        return;
+    }
+
+    snprintf(path, sizeof(path), "%s/UDC", g1);
+    char udc_line[132];
+    snprintf(udc_line, sizeof(udc_line), "%s\n", udc_name);
+    if (write_sys_str(path, udc_line) == 0) {
+        snprintf(msg, sizeof(msg), "<5>[oxygen_usb] bound UDC %s (12d1:5000 ffs.hdc)\n", udc_name);
+        klog(msg);
+    } else {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] bind UDC %s failed errno=%d\n", udc_name, errno);
+        klog(msg);
+    }
+}
+
 static void start_binderfs_helper(void)
 {
     pid_t pid = fork();
@@ -301,6 +518,8 @@ static void start_binderfs_helper(void)
         have_bproc = 1;
     }
 
+    const char *root_base = have_bproc ? "/.oxygen_bproc/1/root" : "";
+    const char *proc_base = have_bproc ? "/.oxygen_bproc" : "/proc";
     const char *dev_root = have_bproc ? "/.oxygen_bproc/1/root/dev" : "/dev";
     char pts_path[128], binder_path[128], binderfs_path[128];
     char hwbinder_path[128], vndbinder_path[128];
@@ -370,6 +589,8 @@ static void start_binderfs_helper(void)
         }
         usleep(10000);
     }
+
+    setup_usb_hdc_gadget(root_base, proc_base);
 
     if (have_bproc) {
         (void)umount2(bproc, MNT_DETACH);
