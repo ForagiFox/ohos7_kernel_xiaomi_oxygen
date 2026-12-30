@@ -12,7 +12,7 @@ Scripts and config overlays to adapt prebuilt **Oniro Emulator ARM64 (`v7.0.7`, 
   - `etc/hdfconfig/alsa_adapter.json` — switched from `AudioPCI` to `xiaomi-oxygen`
   - `etc/hdfconfig/alsa_paths.json` — mapped to `msm8953-wcd` mixer controls from `alsa-ucm-conf`
   - `etc/init.emulator.cfg` — removed QEMU-specific `hisi_inno_phy` & hardcoded `resize2fs /dev/block/vdd`; kept `/dev/dri/card0`, `/dev/ion`, `/dev/ashmem`, `zram0`, `hungtask`
-  - `etc/fstab.emulator` — Mi Max 2 eMMC template (`/dev/block/platform/soc/7824900.sdhci/by-name/userdata`)
+  - `etc/fstab.emulator` — Mi Max 2 eMMC `/data` (`/dev/block/mmcblk0p66`; verified map: `misc=p43`, `cust/vendor=p64`, `system=p65`, `userdata=p66`)
   - `etc/param/hardware_emulator.para` — enables USB HDC (`persist.hdc.mode=usb`, `persist.hdc.mode.usb=enable`) alongside TCP HDC
   - `etc/param/product_emulator.para` — product identity (`Oniro 7.0 (Mi Max 2)`)
   - `etc/init/emulator_{modem,touch,wifi}.cfg` — stubbed out fake QEMU daemons
