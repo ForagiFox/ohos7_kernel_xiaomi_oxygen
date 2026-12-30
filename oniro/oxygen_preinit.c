@@ -46,13 +46,19 @@ static int open_kmsg(int flags)
     return fd;
 }
 
+static int g_kmsg_fd = -1;
+
 static void klog(const char *msg)
 {
-    int fd = open_kmsg(O_WRONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        ssize_t n = write(fd, msg, strlen(msg));
-        (void)n;
-        close(fd);
+    if (g_kmsg_fd < 0) {
+        g_kmsg_fd = open_kmsg(O_WRONLY | O_CLOEXEC);
+    }
+    if (g_kmsg_fd >= 0) {
+        ssize_t n = write(g_kmsg_fd, msg, strlen(msg));
+        if (n < 0 && errno != EAGAIN) {
+            close(g_kmsg_fd);
+            g_kmsg_fd = -1;
+        }
     }
 }
 
@@ -353,122 +359,121 @@ static pid_t find_hdcd_pid(const char *proc_base)
     return -1;
 }
 
-static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
+static void ensure_binderfs_and_devs(const char *dev_root)
 {
-    char udc_dir[160], udc_name[128], msg[320];
-    char cfg_root[160], g1[192], path[320];
-    char ffs_parent[192], ffs_hdc[224], ffs_ep1[256];
+    char pts_path[128], binder_path[128], binderfs_path[128];
+    char hwbinder_path[128], vndbinder_path[128];
+    char b_node[128], hb_node[128], vb_node[128];
+    char fb0_path[128], gfx_dir[128], gfx_fb0[128];
+    char atid_path[128], ashmem_path[128];
+    struct stat st;
 
-    char hdcd_bin[192];
-    snprintf(hdcd_bin, sizeof(hdcd_bin), "%s/system/bin/hdcd", root_base);
-    int post_switch = 0;
-    for (int i = 0; i < 120; i++) {
-        struct stat st;
-        if (stat(hdcd_bin, &st) == 0) {
-            post_switch = 1;
-            break;
-        }
-        usleep(250000);
-    }
-    if (!post_switch) {
-        klog("<4>[oxygen_usb] timeout waiting for post-switch_root /system/bin/hdcd\n");
+    snprintf(pts_path, sizeof(pts_path), "%s/pts", dev_root);
+    snprintf(binder_path, sizeof(binder_path), "%s/binder", dev_root);
+    snprintf(binderfs_path, sizeof(binderfs_path), "%s/binderfs", dev_root);
+    snprintf(hwbinder_path, sizeof(hwbinder_path), "%s/hwbinder", dev_root);
+    snprintf(vndbinder_path, sizeof(vndbinder_path), "%s/vndbinder", dev_root);
+    snprintf(b_node, sizeof(b_node), "%s/binderfs/binder", dev_root);
+    snprintf(hb_node, sizeof(hb_node), "%s/binderfs/hwbinder", dev_root);
+    snprintf(vb_node, sizeof(vb_node), "%s/binderfs/vndbinder", dev_root);
+    snprintf(fb0_path, sizeof(fb0_path), "%s/fb0", dev_root);
+    snprintf(gfx_dir, sizeof(gfx_dir), "%s/graphics", dev_root);
+    snprintf(gfx_fb0, sizeof(gfx_fb0), "%s/graphics/fb0", dev_root);
+    snprintf(atid_path, sizeof(atid_path), "%s/access_token_id", dev_root);
+    snprintf(ashmem_path, sizeof(ashmem_path), "%s/ashmem", dev_root);
+
+    if (stat(pts_path, &st) != 0) {
         return;
     }
-    /* Let switch_root finish moving /dev and mounting /vendor before touching configfs/dev */
-    usleep(1000000);
-
-    snprintf(udc_dir, sizeof(udc_dir), "%s/sys/class/udc", root_base);
-    udc_name[0] = '\0';
-    for (int i = 0; i < 80; i++) {
-        if (find_first_udc(udc_dir, udc_name, sizeof(udc_name)) == 0) {
-            break;
+    if (stat(binder_path, &st) != 0) {
+        (void)mkdir(binderfs_path, 0755);
+        int mr = mount("binder", binderfs_path, "binder", 0, NULL);
+        if (mr == 0 || errno == EBUSY) {
+            (void)unlink(binder_path);
+            (void)unlink(hwbinder_path);
+            (void)unlink(vndbinder_path);
+            if (symlink("/dev/binderfs/binder", binder_path) != 0) { /* ignore */ }
+            if (symlink("/dev/binderfs/hwbinder", hwbinder_path) != 0) { /* ignore */ }
+            if (symlink("/dev/binderfs/vndbinder", vndbinder_path) != 0) { /* ignore */ }
+            (void)chmod(b_node, 0666);
+            (void)chmod(hb_node, 0666);
+            (void)chmod(vb_node, 0666);
+            if (mr == 0) {
+                klog("<5>[oxygen_preinit] mounted binderfs & linked /dev/{binder,hwbinder,vndbinder}\n");
+            }
         }
-        usleep(250000);
     }
-    if (udc_name[0] == '\0') {
-        klog("<4>[oxygen_usb] no UDC found in /sys/class/udc (timeout)\n");
-        return;
+    if (stat(gfx_fb0, &st) != 0 && stat(fb0_path, &st) == 0) {
+        (void)mkdir(gfx_dir, 0755);
+        if (symlink("/dev/fb0", gfx_fb0) != 0) { /* ignore */ }
     }
-    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] found UDC: %s (post-switch_root)\n", udc_name);
-    klog(msg);
+    if (stat(atid_path, &st) == 0) {
+        (void)chmod(atid_path, 0666);
+    }
+    if (stat(ashmem_path, &st) == 0) {
+        (void)chmod(ashmem_path, 0666);
+    }
+}
 
-    snprintf(cfg_root, sizeof(cfg_root), "%s/config", root_base);
-    (void)mkdir(cfg_root, 0755);
-    if (mount("configfs", cfg_root, "configfs", 0, NULL) != 0 && errno != EBUSY) {
+static void setup_usb_hdc_gadget(void)
+{
+    char udc_name[128], msg[320];
+    const char *g1 = "/config/usb_gadget/g1";
+    const char *ffs_parent = "/dev/usb-ffs";
+    const char *ffs_hdc = "/dev/usb-ffs/hdc";
+    const char *ffs_ep1 = "/dev/usb-ffs/hdc/ep1";
+
+    if (mount("configfs", "/config", "configfs", 0, NULL) != 0 && errno != EBUSY) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mount configfs failed errno=%d\n", errno);
         klog(msg);
         return;
     }
 
-    snprintf(g1, sizeof(g1), "%s/usb_gadget/g1", cfg_root);
     if (mkdir(g1, 0770) != 0 && errno != EEXIST) {
-        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir g1 failed errno=%d\n", errno);
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir %s failed errno=%d\n", g1, errno);
         klog(msg);
         return;
     }
 
-    snprintf(path, sizeof(path), "%s/idVendor", g1);
-    (void)write_sys_str(path, "0x12d1\n");
-    snprintf(path, sizeof(path), "%s/idProduct", g1);
-    (void)write_sys_str(path, "0x5000\n");
-    snprintf(path, sizeof(path), "%s/bcdDevice", g1);
-    (void)write_sys_str(path, "0x0223\n");
-    snprintf(path, sizeof(path), "%s/bcdUSB", g1);
-    (void)write_sys_str(path, "0x0200\n");
-    snprintf(path, sizeof(path), "%s/bDeviceClass", g1);
-    (void)write_sys_str(path, "0x00\n");
-    snprintf(path, sizeof(path), "%s/bDeviceSubClass", g1);
-    (void)write_sys_str(path, "0x00\n");
-    snprintf(path, sizeof(path), "%s/bDeviceProtocol", g1);
-    (void)write_sys_str(path, "0x00\n");
+    (void)write_sys_str("/config/usb_gadget/g1/idVendor", "0x12d1\n");
+    (void)write_sys_str("/config/usb_gadget/g1/idProduct", "0x5000\n");
+    (void)write_sys_str("/config/usb_gadget/g1/bcdDevice", "0x0223\n");
+    (void)write_sys_str("/config/usb_gadget/g1/bcdUSB", "0x0200\n");
+    (void)write_sys_str("/config/usb_gadget/g1/bDeviceClass", "0x00\n");
+    (void)write_sys_str("/config/usb_gadget/g1/bDeviceSubClass", "0x00\n");
+    (void)write_sys_str("/config/usb_gadget/g1/bDeviceProtocol", "0x00\n");
 
-    snprintf(path, sizeof(path), "%s/strings", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/strings/0x409", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/strings/0x409/serialnumber", g1);
-    (void)write_sys_str(path, "oxygen-ohos7\n");
-    snprintf(path, sizeof(path), "%s/strings/0x409/manufacturer", g1);
-    (void)write_sys_str(path, "Xiaomi\n");
-    snprintf(path, sizeof(path), "%s/strings/0x409/product", g1);
-    (void)write_sys_str(path, "Mi Max 2\n");
+    (void)mkdir("/config/usb_gadget/g1/strings", 0770);
+    (void)mkdir("/config/usb_gadget/g1/strings/0x409", 0770);
+    (void)write_sys_str("/config/usb_gadget/g1/strings/0x409/serialnumber", "oxygen-ohos7\n");
+    (void)write_sys_str("/config/usb_gadget/g1/strings/0x409/manufacturer", "Xiaomi\n");
+    (void)write_sys_str("/config/usb_gadget/g1/strings/0x409/product", "Mi Max 2\n");
 
-    snprintf(path, sizeof(path), "%s/configs", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/configs/b.1", g1);
-    if (mkdir(path, 0770) != 0 && errno != EEXIST) {
+    (void)mkdir("/config/usb_gadget/g1/configs", 0770);
+    if (mkdir("/config/usb_gadget/g1/configs/b.1", 0770) != 0 && errno != EEXIST) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir configs/b.1 failed errno=%d\n", errno);
         klog(msg);
         return;
     }
-    snprintf(path, sizeof(path), "%s/configs/b.1/strings", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/configs/b.1/strings/0x409", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/configs/b.1/strings/0x409/configuration", g1);
-    (void)write_sys_str(path, "hdc\n");
-    snprintf(path, sizeof(path), "%s/configs/b.1/MaxPower", g1);
-    (void)write_sys_str(path, "500\n");
+    (void)mkdir("/config/usb_gadget/g1/configs/b.1/strings", 0770);
+    (void)mkdir("/config/usb_gadget/g1/configs/b.1/strings/0x409", 0770);
+    (void)write_sys_str("/config/usb_gadget/g1/configs/b.1/strings/0x409/configuration", "hdc\n");
+    (void)write_sys_str("/config/usb_gadget/g1/configs/b.1/MaxPower", "500\n");
 
-    snprintf(path, sizeof(path), "%s/functions", g1);
-    (void)mkdir(path, 0770);
-    snprintf(path, sizeof(path), "%s/functions/ffs.hdc", g1);
-    if (mkdir(path, 0770) != 0 && errno != EEXIST) {
+    (void)mkdir("/config/usb_gadget/g1/functions", 0770);
+    if (mkdir("/config/usb_gadget/g1/functions/ffs.hdc", 0770) != 0 && errno != EEXIST) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir ffs.hdc failed errno=%d\n", errno);
         klog(msg);
         return;
     }
 
-    snprintf(path, sizeof(path), "%s/configs/b.1/f1", g1);
-    (void)unlink(path);
-    if (symlink("../../functions/ffs.hdc", path) != 0 && errno != EEXIST) {
+    (void)unlink("/config/usb_gadget/g1/configs/b.1/f1");
+    if (symlink("/config/usb_gadget/g1/functions/ffs.hdc", "/config/usb_gadget/g1/configs/b.1/f1") != 0 && errno != EEXIST) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] symlink f1->ffs.hdc failed errno=%d\n", errno);
         klog(msg);
         return;
     }
 
-    snprintf(ffs_parent, sizeof(ffs_parent), "%s/dev/usb-ffs", root_base);
-    snprintf(ffs_hdc, sizeof(ffs_hdc), "%s/hdc", ffs_parent);
     if (mkdir(ffs_parent, 0770) != 0 && errno != EEXIST) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir /dev/usb-ffs failed errno=%d\n", errno);
         klog(msg);
@@ -486,11 +491,24 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
     }
     klog("<5>[oxygen_usb] configfs g1 (12d1:5000) & /dev/usb-ffs/hdc ready\n");
 
+    udc_name[0] = '\0';
+    for (int i = 0; i < 80; i++) {
+        if (find_first_udc("/sys/class/udc", udc_name, sizeof(udc_name)) == 0) {
+            break;
+        }
+        usleep(250000);
+    }
+    if (udc_name[0] == '\0') {
+        klog("<4>[oxygen_usb] no UDC found in /sys/class/udc (timeout)\n");
+        return;
+    }
+    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] found UDC: %s\n", udc_name);
+    klog(msg);
+
     /*
      * Wait for hdcd to open /dev/usb-ffs/hdc/ep0 and write USB descriptors (creates ep1).
      * If hdcd has been running for ~4s without creating ep1, restart it once.
      */
-    snprintf(ffs_ep1, sizeof(ffs_ep1), "%s/ep1", ffs_hdc);
     int ep1_ready = 0;
     int hdcd_seen_ticks = 0;
     int nudged_hdcd = 0;
@@ -501,7 +519,7 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
             break;
         }
         if (!nudged_hdcd) {
-            pid_t hp = find_hdcd_pid(proc_base);
+            pid_t hp = find_hdcd_pid("/proc");
             if (hp > 0) {
                 hdcd_seen_ticks++;
                 if (hdcd_seen_ticks >= 16) {
@@ -520,10 +538,9 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
         return;
     }
 
-    snprintf(path, sizeof(path), "%s/UDC", g1);
     char udc_line[132];
     snprintf(udc_line, sizeof(udc_line), "%s\n", udc_name);
-    if (write_sys_str(path, udc_line) == 0) {
+    if (write_sys_str("/config/usb_gadget/g1/UDC", udc_line) == 0) {
         snprintf(msg, sizeof(msg), "<5>[oxygen_usb] bound UDC %s (12d1:5000 ffs.hdc)\n", udc_name);
         klog(msg);
     } else {
@@ -545,96 +562,66 @@ static void start_binderfs_helper(void)
     }
 
     /*
-     * Mount a private procfs before execve(init_early) so /.oxygen_bproc/1/root/dev
-     * always resolves to PID 1's live /dev both before and after switch_root().
-     * Polling only /dev breaks when fast boot (loglevel=3) finishes switch_root()
-     * before our first poll iteration, leaving this child inspecting the old rootfs.
+     * Mount a private procfs and pin both an open fd and cwd to it before
+     * execve(init_early). OHOS switch_root removes /.oxygen_bproc from the
+     * old rootfs namespace, so path-based lookups fail after switch_root,
+     * while the pinned pfd stays valid and lets us fchdir+chroot into PID 1's
+     * live root filesystem.
      */
     const char *bproc = "/.oxygen_bproc";
-    int have_bproc = 0;
+    int pfd = -1;
     (void)mkdir(bproc, 0755);
     if (mount("proc", bproc, "proc", 0, NULL) == 0) {
-        have_bproc = 1;
+        pfd = open(bproc, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (chdir(bproc) != 0) {
+            /* ignore */
+        }
     }
 
-    const char *root_base = have_bproc ? "/.oxygen_bproc/1/root" : "";
-    const char *proc_base = have_bproc ? "/.oxygen_bproc" : "/proc";
-    const char *dev_root = have_bproc ? "/.oxygen_bproc/1/root/dev" : "/dev";
-    char pts_path[128], binder_path[128], binderfs_path[128];
-    char hwbinder_path[128], vndbinder_path[128];
-    char b_node[128], hb_node[128], vb_node[128];
-    char fb0_path[128], gfx_dir[128], gfx_fb0[128];
-    char atid_path[128], ashmem_path[128];
-
-    snprintf(pts_path, sizeof(pts_path), "%s/pts", dev_root);
-    snprintf(binder_path, sizeof(binder_path), "%s/binder", dev_root);
-    snprintf(binderfs_path, sizeof(binderfs_path), "%s/binderfs", dev_root);
-    snprintf(hwbinder_path, sizeof(hwbinder_path), "%s/hwbinder", dev_root);
-    snprintf(vndbinder_path, sizeof(vndbinder_path), "%s/vndbinder", dev_root);
-    snprintf(b_node, sizeof(b_node), "%s/binderfs/binder", dev_root);
-    snprintf(hb_node, sizeof(hb_node), "%s/binderfs/hwbinder", dev_root);
-    snprintf(vb_node, sizeof(vb_node), "%s/binderfs/vndbinder", dev_root);
-    snprintf(fb0_path, sizeof(fb0_path), "%s/fb0", dev_root);
-    snprintf(gfx_dir, sizeof(gfx_dir), "%s/graphics", dev_root);
-    snprintf(gfx_fb0, sizeof(gfx_fb0), "%s/graphics/fb0", dev_root);
-    snprintf(atid_path, sizeof(atid_path), "%s/access_token_id", dev_root);
-    snprintf(ashmem_path, sizeof(ashmem_path), "%s/ashmem", dev_root);
-
-    int mounted_once = 0;
+    int entered_root = 0;
     for (int i = 0; i < 600; i++) {
         struct stat st;
-        if (stat(pts_path, &st) == 0) {
-            if (stat(binder_path, &st) != 0) {
-                (void)mkdir(binderfs_path, 0755);
-                if (mount("binder", binderfs_path, "binder", 0, NULL) == 0) {
-                    (void)unlink(binder_path);
-                    (void)unlink(hwbinder_path);
-                    (void)unlink(vndbinder_path);
-                    if (symlink("/dev/binderfs/binder", binder_path) != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/hwbinder", hwbinder_path) != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/vndbinder", vndbinder_path) != 0) { /* ignore */ }
-                    (void)chmod(b_node, 0666);
-                    (void)chmod(hb_node, 0666);
-                    (void)chmod(vb_node, 0666);
-                    klog("<5>[oxygen_preinit] mounted binderfs & linked /dev/{binder,hwbinder,vndbinder}\n");
-                    mounted_once = 1;
-                } else if (errno == EBUSY) {
-                    /* Already mounted — ensure symlinks exist in live /dev */
-                    if (symlink("/dev/binderfs/binder", binder_path) != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/hwbinder", hwbinder_path) != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/vndbinder", vndbinder_path) != 0) { /* ignore */ }
-                    (void)chmod(b_node, 0666);
-                    (void)chmod(hb_node, 0666);
-                    (void)chmod(vb_node, 0666);
-                    mounted_once = 1;
-                }
+        if (pfd >= 0) {
+            if (fstatat(pfd, "1/root/dev/pts", &st, 0) == 0) {
+                ensure_binderfs_and_devs("1/root/dev");
             }
-            if (stat(gfx_fb0, &st) != 0 && stat(fb0_path, &st) == 0) {
-                (void)mkdir(gfx_dir, 0755);
-                if (symlink("/dev/fb0", gfx_fb0) != 0) { /* ignore */ }
-            }
-            if (stat(atid_path, &st) == 0) {
-                (void)chmod(atid_path, 0666);
-            }
-            if (stat(ashmem_path, &st) == 0) {
-                (void)chmod(ashmem_path, 0666);
-            }
-            if (mounted_once && stat(binder_path, &st) == 0) {
-                /* Wait briefly after mount in case switch_root replaces /dev without moving it */
-                if (i > 150) {
+            if (fstatat(pfd, "1/root/system/bin/hdcd", &st, 0) == 0) {
+                int rfd = openat(pfd, "1/root", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (rfd >= 0 && fchdir(rfd) == 0 && chroot(".") == 0) {
+                    close(rfd);
+                    close(pfd);
+                    pfd = -1;
+                    entered_root = 1;
+                    klog("<5>[oxygen_usb] entered PID 1 root\n");
                     break;
                 }
+                if (rfd >= 0) {
+                    close(rfd);
+                }
+            }
+        } else {
+            ensure_binderfs_and_devs("/dev");
+            if (stat("/system/bin/hdcd", &st) == 0) {
+                entered_root = 1;
+                break;
             }
         }
-        usleep(10000);
+        usleep(50000);
     }
 
-    setup_usb_hdc_gadget(root_base, proc_base);
-
-    if (have_bproc) {
-        (void)umount2(bproc, MNT_DETACH);
-        (void)rmdir(bproc);
+    if (pfd >= 0) {
+        close(pfd);
     }
+
+    if (!entered_root) {
+        klog("<4>[oxygen_usb] failed to enter PID 1 root\n");
+        _exit(0);
+    }
+
+    /* Ensure binderfs/dev symlinks are present in real live /dev post-switch_root. */
+    ensure_binderfs_and_devs("/dev");
+    usleep(500000);
+    setup_usb_hdc_gadget();
     _exit(0);
 }
 
