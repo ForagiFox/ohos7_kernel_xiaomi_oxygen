@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fix Oniro v7.0.7 ARM64 updater.img for standalone boot on Xiaomi Mi Max 2 (oxygen):
+#   - Inject oxygen GPU/WCNSS firmware into /lib/firmware
+#   - Create missing top-level dirs (/mnt, /storage, /data, /log, /param, /sdcard, /vendor/etc)
+#   - Add /etc/fstab.updater and /vendor/etc/fstab.updater for verified oxygen GPT nodes
+#   - Populate /dev from devtmpfs via /bin/oxygen_setup.sh in pre-init
+#   - Register missing "updater" service in /etc/updater_common.cfg
+#
+# Usage: ./fix_updater_ramdisk.sh <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>
+
+IN_RD="${1:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
+BUNDLE="${2:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
+OUT_RD="${3:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
+
+WORK="$(mktemp -d)"
+FW_STAGE="$(mktemp -d)"
+trap 'rm -rf "$WORK" "$FW_STAGE"' EXIT
+
+mkdir -p "$(dirname "$OUT_RD")"
+
+echo "==> Extracting $IN_RD"
+gzip -dc "$IN_RD" | cpio -D "$WORK" -idmu --quiet
+
+echo "==> Injecting oxygen GPU/WCNSS firmware"
+tar -xzf "$BUNDLE" -C "$FW_STAGE" ./firmware
+mkdir -p "$WORK/lib/firmware/qcom/msm8953/xiaomi/oxygen" "$WORK/lib/firmware/qcom"
+cp -a "$FW_STAGE/firmware/qcom/msm8953/xiaomi/oxygen/." "$WORK/lib/firmware/qcom/msm8953/xiaomi/oxygen/"
+cp -a "$FW_STAGE/firmware/qcom/a530_"*.fw "$WORK/lib/firmware/qcom/" 2>/dev/null || true
+cp -a "$FW_STAGE/firmware/a530_"*.fw "$WORK/lib/firmware/" 2>/dev/null || true
+
+echo "==> Creating missing runtime directories"
+mkdir -p \
+    "$WORK/mnt/data" \
+    "$WORK/storage" \
+    "$WORK/data/log/hilog" \
+    "$WORK/data/log/faultlog/temp" \
+    "$WORK/data/log/faultlog/hilog" \
+    "$WORK/log/crash" \
+    "$WORK/param" \
+    "$WORK/sdcard" \
+    "$WORK/dev_real" \
+    "$WORK/dev/pts" \
+    "$WORK/dev/graphics" \
+    "$WORK/dev/dri" \
+    "$WORK/dev/input" \
+    "$WORK/dev/block" \
+    "$WORK/dev/binderfs" \
+    "$WORK/dev/unix/socket" \
+    "$WORK/dev/cpuset/system-background" \
+    "$WORK/vendor/etc" \
+    "$WORK/etc/param/ohos_const"
+
+echo "==> Installing fstab.updater for Xiaomi Mi Max 2 (oxygen)"
+cat > "$WORK/etc/fstab.updater" <<'EOF'
+# Xiaomi Mi Max 2 (oxygen / MSM8953) updater fstab
+/dev/block/mmcblk0p43  /misc    none  none                                   wait
+/dev/block/mmcblk0p65  /system  ext4  ro,barrier=1                           wait
+/dev/block/mmcblk0p64  /vendor  ext4  ro,barrier=1                           wait
+/dev/block/mmcblk0p66  /data    ext4  discard,noatime,nosuid,nodev,usrquota  wait
+EOF
+cp "$WORK/etc/fstab.updater" "$WORK/vendor/etc/fstab.updater"
+
+echo "==> Installing /bin/oxygen_setup.sh (devtmpfs + binderfs + permissions)"
+cat > "$WORK/bin/oxygen_setup.sh" <<'EOF'
+#!/bin/sh
+mkdir -p /dev_real /dev/graphics /dev/input /dev/pts /dev/block /dev/binderfs /dev/dri /dev/unix/socket
+mount -t devtmpfs devtmpfs /dev_real 2>/dev/null || true
+if [ -d /dev_real ]; then
+    cp -a -n /dev_real/. /dev/ 2>/dev/null || true
+    for n in console null zero full ptmx random urandom tty tty0 ttyAMA0 ttyMSM0 kmsg \
+             fb0 access_token_id ashmem bbox hilog mmcblk0 mmcblk0p43 mmcblk0p64 \
+             mmcblk0p65 mmcblk0p66; do
+        if [ ! -e "/dev/$n" ] && [ -e "/dev_real/$n" ]; then
+            cp -a "/dev_real/$n" "/dev/$n" 2>/dev/null || true
+        fi
+    done
+    for sub in dri input block snd; do
+        if [ -d "/dev_real/$sub" ]; then
+            mkdir -p "/dev/$sub"
+            cp -a -n "/dev_real/$sub/." "/dev/$sub/" 2>/dev/null || true
+        fi
+    done
+fi
+[ -e /dev/graphics/fb0 ] || { [ -e /dev/fb0 ] && ln -sf /dev/fb0 /dev/graphics/fb0; }
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t binder binder /dev/binderfs 2>/dev/null || true
+for b in binder hwbinder vndbinder; do
+    [ -e "/dev/$b" ] || { [ -e "/dev/binderfs/$b" ] && ln -sf "/dev/binderfs/$b" "/dev/$b"; }
+done
+chmod 666 /dev/console /dev/null /dev/zero /dev/tty /dev/tty0 /dev/fb0 \
+          /dev/access_token_id /dev/ashmem /dev/binder /dev/hwbinder /dev/vndbinder 2>/dev/null || true
+chmod 666 /dev/dri/* /dev/input/* 2>/dev/null || true
+exit 0
+EOF
+chmod 0755 "$WORK/bin/oxygen_setup.sh"
+
+echo "==> Patching /etc/updater_common.cfg (run oxygen_setup.sh + add updater service)"
+cat > "$WORK/etc/updater_common.cfg" <<'EOF'
+{
+    "import" : [
+        "/etc/init/hilogd.cfg",
+        "/etc/faultloggerd.cfg",
+        "/etc/updater_hdcd.cfg"
+    ],
+    "jobs" : [{
+            "name" : "pre-init",
+            "cmds" : [
+                "symlink /system/bin/ /bin",
+                "syncexec /bin/sh /bin/oxygen_setup.sh"
+            ]
+        }, {
+            "name" : "init",
+            "cmds" : [
+                "mkdir /system",
+                "mkdir /vendor",
+                "mkdir /tmp",
+                "mkdir /data",
+                "mkdir /param",
+                "mount tmpfs tmpfs /tmp",
+                "chown 0 2000 /tmp",
+                "chmod 0755 /tmp",
+                "chmod 0755 /param",
+                "trigger boot"
+            ]
+        }, {
+            "name" : "post-init",
+            "cmds" : [
+                "trigger post-fs-data",
+                "mkdir /sdcard",
+                "start updater"
+             ]
+        }, {
+            "name" : "param:startup.service.ctl.updater=5 && param:updater.sdcard.configs=1",
+            "condition" : "startup.service.ctl.updater=5 && updater.sdcard.configs=1",
+            "cmds" : [
+                "chmod 777 /etc/lastword.sh",
+                "exec /system/bin/sh /etc/lastword.sh"
+            ]
+        }
+    ],
+    "services" : [{
+            "name" : "updater",
+            "path" : ["/bin/updater"],
+            "uid" : 0,
+            "gid" : [0, 1003, 1004, 1007],
+            "once" : 0,
+            "importance" : 0,
+            "sandbox" : 0
+        }
+    ]
+}
+EOF
+
+echo "==> Patching /etc/faultloggerd.cfg (avoid EACCES on importance -20)"
+if [[ -f "$WORK/etc/faultloggerd.cfg" ]]; then
+    python3 - "$WORK/etc/faultloggerd.cfg" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text()
+txt = txt.replace('"importance" : -20', '"importance" : 0')
+txt = txt.replace('"importance": -20', '"importance": 0')
+p.write_text(txt)
+PY
+fi
+
+echo "==> Repacking $OUT_RD"
+find "$WORK" -mindepth 1 -printf "%P\n" | sort | \
+    cpio -D "$WORK" -H newc -o --quiet | \
+    gzip -9 > "$OUT_RD"
+
+ls -lh "$IN_RD" "$OUT_RD"
