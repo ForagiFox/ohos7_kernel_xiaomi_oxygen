@@ -5,10 +5,12 @@
  * 1. Waits in sysfs for mmcblk0p65 (/usr) & mmcblk0p64 (/vendor) before
  *    execve("/bin/init_early") so init_early's one-shot ueventd coldboot
  *    never misses eMMC partitions (~20ms race observed on real hardware).
- * 2. Spawns a tiny background /dev/kmsg logger that writes boot + OpenHarmony
- *    init logs to ohos_boot.log on cache (mmcblk0p63, ext4/f2fs) with a
- *    fallback to microSD (mmcblk1p1, vfat/ext4), so logs survive hangs and
- *    panics without relying on TWRP's different kernel/ramoops.
+ * 2. Spawns a lightweight background /dev/kmsg logger to ohos_boot.log
+ *    (microSD mmcblk1p1 vfat/ext4 first, fallback cache mmcblk0p63 ext4/f2fs).
+ * 3. Spawns a post-switch_root helper that mounts binderfs at /dev/binderfs
+ *    and creates /dev/{binder,hwbinder,vndbinder} symlinks (required because
+ *    CONFIG_ANDROID_BINDERFS=y doesn't auto-create /dev/binder, which caused
+ *    samgr "JoinWorkThread error" -> critical crash -> StopAllServices -> sysrq).
  */
 
 #include <errno.h>
@@ -82,24 +84,39 @@ static int try_open_log_on_part(const char *part, const char *const *fstypes,
                                 const char *rel_name, const char **used_fs)
 {
     dev_t dev;
+    char msg[192];
+
     if (parse_sysfs_dev(part, &dev) != 0) {
+        snprintf(msg, sizeof(msg),
+                 "<4>[oxygen_preinit] log: %s missing in /sys/class/block (errno=%d)\n",
+                 part, errno);
+        klog(msg);
         return -1;
     }
     (void)unlink(LOG_NODE);
     if (mknod(LOG_NODE, S_IFBLK | 0600, dev) != 0) {
+        snprintf(msg, sizeof(msg),
+                 "<4>[oxygen_preinit] log: mknod(%s) failed errno=%d\n", part, errno);
+        klog(msg);
         return -1;
     }
     (void)mkdir(LOG_MNT, 0755);
 
     int mounted = 0;
     for (int i = 0; fstypes[i] != NULL; i++) {
-        if (mount(LOG_NODE, LOG_MNT, fstypes[i], MS_NOATIME, NULL) == 0) {
+        const char *opts = (strcmp(fstypes[i], "vfat") == 0)
+                           ? "codepage=437,iocharset=iso8859-1" : NULL;
+        if (mount(LOG_NODE, LOG_MNT, fstypes[i], MS_NOATIME, opts) == 0) {
             mounted = 1;
             if (used_fs) {
                 *used_fs = fstypes[i];
             }
             break;
         }
+        snprintf(msg, sizeof(msg),
+                 "<4>[oxygen_preinit] log: mount %s as %s failed errno=%d\n",
+                 part, fstypes[i], errno);
+        klog(msg);
     }
     (void)unlink(LOG_NODE);
     if (!mounted) {
@@ -113,7 +130,6 @@ static int try_open_log_on_part(const char *part, const char *const *fstypes,
         return -1;
     }
 
-    /* Rotate previous log to .prev so the last failed boot stays readable. */
     char prev_path[128];
     if (snprintf(prev_path, sizeof(prev_path), "%s/%s.prev", LOG_MNT, rel_name) < (int)sizeof(prev_path)) {
         (void)rename(log_path, prev_path);
@@ -125,10 +141,13 @@ static int try_open_log_on_part(const char *part, const char *const *fstypes,
         ssize_t w = write(log_fd, hdr, strlen(hdr));
         (void)w;
         (void)fsync(log_fd);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "<4>[oxygen_preinit] log: open %s failed errno=%d\n", log_path, errno);
+        klog(msg);
     }
 
-    /* Detach mountpoint so init_early's switch_root stays completely clean;
-     * the kernel keeps the inode writable while the logger holds log_fd. */
+    /* Detach mountpoint so init_early's switch_root stays clean; inode stays writable. */
     (void)umount2(LOG_MNT, MNT_DETACH);
     (void)rmdir(LOG_MNT);
     return log_fd;
@@ -136,26 +155,35 @@ static int try_open_log_on_part(const char *part, const char *const *fstypes,
 
 static void start_kmsg_logger(void)
 {
-    static const char *const cache_fs[] = { "ext4", "f2fs", NULL };
     static const char *const sd_fs[]    = { "vfat", "ext4", NULL };
+    static const char *const cache_fs[] = { "ext4", "f2fs", NULL };
     const char *used_fs = NULL;
     const char *used_part = NULL;
 
+    /* Give microSD (mmcblk1p1) a short extra moment if it hasn't registered yet. */
+    for (int i = 0; i < 8; i++) {
+        struct stat st;
+        if (stat("/sys/class/block/mmcblk1p1", &st) == 0) {
+            break;
+        }
+        usleep(250000);
+    }
+
     int log_fd = -1;
-    /* Primary: cache (mmcblk0p63, 256 MiB) — easy `adb pull /cache/ohos_boot.log` in TWRP. */
-    log_fd = try_open_log_on_part("mmcblk0p63", cache_fs, "ohos_boot.log", &used_fs);
+    /* Primary: microSD (mmcblk1p1, verified vfat -> /sdcard1/ohos_boot.log in TWRP). */
+    log_fd = try_open_log_on_part("mmcblk1p1", sd_fs, "ohos_boot.log", &used_fs);
     if (log_fd >= 0) {
-        used_part = "mmcblk0p63";
+        used_part = "mmcblk1p1";
     } else {
-        /* Fallback: microSD (mmcblk1p1). */
-        log_fd = try_open_log_on_part("mmcblk1p1", sd_fs, "ohos_boot.log", &used_fs);
+        /* Fallback: cache (mmcblk0p63, ext4/f2fs). */
+        log_fd = try_open_log_on_part("mmcblk0p63", cache_fs, "ohos_boot.log", &used_fs);
         if (log_fd >= 0) {
-            used_part = "mmcblk1p1";
+            used_part = "mmcblk0p63";
         }
     }
 
     if (log_fd < 0) {
-        klog("<4>[oxygen_preinit] persistent log unavailable (cache/sd mount failed)\n");
+        klog("<4>[oxygen_preinit] persistent log unavailable (sd/cache mount failed)\n");
         return;
     }
 
@@ -175,7 +203,6 @@ static void start_kmsg_logger(void)
     }
 
     if (pid > 0) {
-        /* Parent (PID 1) closes its copies and immediately proceeds to init_early. */
         close(kmsg_fd);
         close(log_fd);
         char msg[160];
@@ -186,7 +213,6 @@ static void start_kmsg_logger(void)
         return;
     }
 
-    /* Child logger daemon */
     (void)setsid();
     if (chdir("/") != 0) {
         /* ignore */
@@ -251,6 +277,53 @@ out:
     _exit(0);
 }
 
+static void start_binderfs_helper(void)
+{
+    pid_t pid = fork();
+    if (pid != 0) {
+        return;
+    }
+
+    (void)setsid();
+    if (chdir("/") != 0) {
+        /* ignore */
+    }
+
+    /* Wait until init_early mounts /dev tmpfs & creates /dev/pts (after switch_root). */
+    for (int i = 0; i < 120; i++) {
+        struct stat st;
+        if (stat("/dev/pts", &st) == 0) {
+            if (stat("/dev/binder", &st) != 0) {
+                (void)mkdir("/dev/binderfs", 0755);
+                if (mount("binder", "/dev/binderfs", "binder", 0, NULL) == 0) {
+                    if (symlink("/dev/binderfs/binder", "/dev/binder") != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/hwbinder", "/dev/hwbinder") != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/vndbinder", "/dev/vndbinder") != 0) { /* ignore */ }
+                    (void)chmod("/dev/binderfs/binder", 0666);
+                    (void)chmod("/dev/binderfs/hwbinder", 0666);
+                    (void)chmod("/dev/binderfs/vndbinder", 0666);
+                    klog("<6>[oxygen_preinit] mounted binderfs & linked /dev/{binder,hwbinder,vndbinder}\n");
+                }
+            }
+            if (stat("/dev/graphics/fb0", &st) != 0 && stat("/dev/fb0", &st) == 0) {
+                (void)mkdir("/dev/graphics", 0755);
+                if (symlink("/dev/fb0", "/dev/graphics/fb0") != 0) { /* ignore */ }
+            }
+            if (stat("/dev/access_token_id", &st) == 0) {
+                (void)chmod("/dev/access_token_id", 0666);
+            }
+            if (stat("/dev/ashmem", &st) == 0) {
+                (void)chmod("/dev/ashmem", 0666);
+            }
+            if (stat("/dev/binder", &st) == 0) {
+                break;
+            }
+        }
+        usleep(100000);
+    }
+    _exit(0);
+}
+
 int main(int argc, char **argv, char **envp)
 {
     (void)argc;
@@ -283,12 +356,13 @@ int main(int argc, char **argv, char **envp)
     /* Give remaining partitions (mmcblk0p43/p63/p66, mmcblk1p1) a moment to register. */
     usleep(250000);
 
-    /* Start persistent /dev/kmsg logger before unmounting /sys and exec'ing init_early. */
     start_kmsg_logger();
 
     if (mounted_sys) {
         (void)umount("/sys");
     }
+
+    start_binderfs_helper();
 
     char *new_argv[] = { "/init", NULL };
     execve("/bin/init_early", new_argv, envp);
