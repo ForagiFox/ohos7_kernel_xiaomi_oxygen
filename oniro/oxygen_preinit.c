@@ -288,36 +288,92 @@ static void start_binderfs_helper(void)
         /* ignore */
     }
 
-    for (int i = 0; i < 120; i++) {
+    /*
+     * Mount a private procfs before execve(init_early) so /.oxygen_bproc/1/root/dev
+     * always resolves to PID 1's live /dev both before and after switch_root().
+     * Polling only /dev breaks when fast boot (loglevel=3) finishes switch_root()
+     * before our first poll iteration, leaving this child inspecting the old rootfs.
+     */
+    const char *bproc = "/.oxygen_bproc";
+    int have_bproc = 0;
+    (void)mkdir(bproc, 0755);
+    if (mount("proc", bproc, "proc", 0, NULL) == 0) {
+        have_bproc = 1;
+    }
+
+    const char *dev_root = have_bproc ? "/.oxygen_bproc/1/root/dev" : "/dev";
+    char pts_path[128], binder_path[128], binderfs_path[128];
+    char hwbinder_path[128], vndbinder_path[128];
+    char b_node[128], hb_node[128], vb_node[128];
+    char fb0_path[128], gfx_dir[128], gfx_fb0[128];
+    char atid_path[128], ashmem_path[128];
+
+    snprintf(pts_path, sizeof(pts_path), "%s/pts", dev_root);
+    snprintf(binder_path, sizeof(binder_path), "%s/binder", dev_root);
+    snprintf(binderfs_path, sizeof(binderfs_path), "%s/binderfs", dev_root);
+    snprintf(hwbinder_path, sizeof(hwbinder_path), "%s/hwbinder", dev_root);
+    snprintf(vndbinder_path, sizeof(vndbinder_path), "%s/vndbinder", dev_root);
+    snprintf(b_node, sizeof(b_node), "%s/binderfs/binder", dev_root);
+    snprintf(hb_node, sizeof(hb_node), "%s/binderfs/hwbinder", dev_root);
+    snprintf(vb_node, sizeof(vb_node), "%s/binderfs/vndbinder", dev_root);
+    snprintf(fb0_path, sizeof(fb0_path), "%s/fb0", dev_root);
+    snprintf(gfx_dir, sizeof(gfx_dir), "%s/graphics", dev_root);
+    snprintf(gfx_fb0, sizeof(gfx_fb0), "%s/graphics/fb0", dev_root);
+    snprintf(atid_path, sizeof(atid_path), "%s/access_token_id", dev_root);
+    snprintf(ashmem_path, sizeof(ashmem_path), "%s/ashmem", dev_root);
+
+    int mounted_once = 0;
+    for (int i = 0; i < 600; i++) {
         struct stat st;
-        if (stat("/dev/pts", &st) == 0) {
-            if (stat("/dev/binder", &st) != 0) {
-                (void)mkdir("/dev/binderfs", 0755);
-                if (mount("binder", "/dev/binderfs", "binder", 0, NULL) == 0) {
-                    if (symlink("/dev/binderfs/binder", "/dev/binder") != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/hwbinder", "/dev/hwbinder") != 0) { /* ignore */ }
-                    if (symlink("/dev/binderfs/vndbinder", "/dev/vndbinder") != 0) { /* ignore */ }
-                    (void)chmod("/dev/binderfs/binder", 0666);
-                    (void)chmod("/dev/binderfs/hwbinder", 0666);
-                    (void)chmod("/dev/binderfs/vndbinder", 0666);
+        if (stat(pts_path, &st) == 0) {
+            if (stat(binder_path, &st) != 0) {
+                (void)mkdir(binderfs_path, 0755);
+                if (mount("binder", binderfs_path, "binder", 0, NULL) == 0) {
+                    (void)unlink(binder_path);
+                    (void)unlink(hwbinder_path);
+                    (void)unlink(vndbinder_path);
+                    if (symlink("/dev/binderfs/binder", binder_path) != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/hwbinder", hwbinder_path) != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/vndbinder", vndbinder_path) != 0) { /* ignore */ }
+                    (void)chmod(b_node, 0666);
+                    (void)chmod(hb_node, 0666);
+                    (void)chmod(vb_node, 0666);
                     klog("<5>[oxygen_preinit] mounted binderfs & linked /dev/{binder,hwbinder,vndbinder}\n");
+                    mounted_once = 1;
+                } else if (errno == EBUSY) {
+                    /* Already mounted — ensure symlinks exist in live /dev */
+                    if (symlink("/dev/binderfs/binder", binder_path) != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/hwbinder", hwbinder_path) != 0) { /* ignore */ }
+                    if (symlink("/dev/binderfs/vndbinder", vndbinder_path) != 0) { /* ignore */ }
+                    (void)chmod(b_node, 0666);
+                    (void)chmod(hb_node, 0666);
+                    (void)chmod(vb_node, 0666);
+                    mounted_once = 1;
                 }
             }
-            if (stat("/dev/graphics/fb0", &st) != 0 && stat("/dev/fb0", &st) == 0) {
-                (void)mkdir("/dev/graphics", 0755);
-                if (symlink("/dev/fb0", "/dev/graphics/fb0") != 0) { /* ignore */ }
+            if (stat(gfx_fb0, &st) != 0 && stat(fb0_path, &st) == 0) {
+                (void)mkdir(gfx_dir, 0755);
+                if (symlink("/dev/fb0", gfx_fb0) != 0) { /* ignore */ }
             }
-            if (stat("/dev/access_token_id", &st) == 0) {
-                (void)chmod("/dev/access_token_id", 0666);
+            if (stat(atid_path, &st) == 0) {
+                (void)chmod(atid_path, 0666);
             }
-            if (stat("/dev/ashmem", &st) == 0) {
-                (void)chmod("/dev/ashmem", 0666);
+            if (stat(ashmem_path, &st) == 0) {
+                (void)chmod(ashmem_path, 0666);
             }
-            if (stat("/dev/binder", &st) == 0) {
-                break;
+            if (mounted_once && stat(binder_path, &st) == 0) {
+                /* Wait briefly after mount in case switch_root replaces /dev without moving it */
+                if (i > 150) {
+                    break;
+                }
             }
         }
-        usleep(100000);
+        usleep(10000);
+    }
+
+    if (have_bproc) {
+        (void)umount2(bproc, MNT_DETACH);
+        (void)rmdir(bproc);
     }
     _exit(0);
 }
