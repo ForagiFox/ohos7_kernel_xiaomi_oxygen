@@ -359,6 +359,24 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
     char cfg_root[160], g1[192], path[320];
     char ffs_parent[192], ffs_hdc[224], ffs_ep1[256];
 
+    char hdcd_bin[192];
+    snprintf(hdcd_bin, sizeof(hdcd_bin), "%s/system/bin/hdcd", root_base);
+    int post_switch = 0;
+    for (int i = 0; i < 120; i++) {
+        struct stat st;
+        if (stat(hdcd_bin, &st) == 0) {
+            post_switch = 1;
+            break;
+        }
+        usleep(250000);
+    }
+    if (!post_switch) {
+        klog("<4>[oxygen_usb] timeout waiting for post-switch_root /system/bin/hdcd\n");
+        return;
+    }
+    /* Let switch_root finish moving /dev and mounting /vendor before touching configfs/dev */
+    usleep(1000000);
+
     snprintf(udc_dir, sizeof(udc_dir), "%s/sys/class/udc", root_base);
     udc_name[0] = '\0';
     for (int i = 0; i < 80; i++) {
@@ -371,7 +389,7 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
         klog("<4>[oxygen_usb] no UDC found in /sys/class/udc (timeout)\n");
         return;
     }
-    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] found UDC: %s\n", udc_name);
+    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] found UDC: %s (post-switch_root)\n", udc_name);
     klog(msg);
 
     snprintf(cfg_root, sizeof(cfg_root), "%s/config", root_base);
@@ -383,7 +401,11 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
     }
 
     snprintf(g1, sizeof(g1), "%s/usb_gadget/g1", cfg_root);
-    (void)mkdir(g1, 0770);
+    if (mkdir(g1, 0770) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir g1 failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
 
     snprintf(path, sizeof(path), "%s/idVendor", g1);
     (void)write_sys_str(path, "0x12d1\n");
@@ -414,7 +436,11 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
     snprintf(path, sizeof(path), "%s/configs", g1);
     (void)mkdir(path, 0770);
     snprintf(path, sizeof(path), "%s/configs/b.1", g1);
-    (void)mkdir(path, 0770);
+    if (mkdir(path, 0770) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir configs/b.1 failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
     snprintf(path, sizeof(path), "%s/configs/b.1/strings", g1);
     (void)mkdir(path, 0770);
     snprintf(path, sizeof(path), "%s/configs/b.1/strings/0x409", g1);
@@ -438,12 +464,21 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
     if (symlink("../../functions/ffs.hdc", path) != 0 && errno != EEXIST) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] symlink f1->ffs.hdc failed errno=%d\n", errno);
         klog(msg);
+        return;
     }
 
     snprintf(ffs_parent, sizeof(ffs_parent), "%s/dev/usb-ffs", root_base);
     snprintf(ffs_hdc, sizeof(ffs_hdc), "%s/hdc", ffs_parent);
-    (void)mkdir(ffs_parent, 0770);
-    (void)mkdir(ffs_hdc, 0770);
+    if (mkdir(ffs_parent, 0770) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir /dev/usb-ffs failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
+    if (mkdir(ffs_hdc, 0770) != 0 && errno != EEXIST) {
+        snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mkdir /dev/usb-ffs/hdc failed errno=%d\n", errno);
+        klog(msg);
+        return;
+    }
     if (mount("hdc", ffs_hdc, "functionfs", 0, "uid=2000,gid=2000") != 0 && errno != EBUSY) {
         snprintf(msg, sizeof(msg), "<4>[oxygen_usb] mount functionfs failed errno=%d\n", errno);
         klog(msg);
@@ -453,24 +488,28 @@ static void setup_usb_hdc_gadget(const char *root_base, const char *proc_base)
 
     /*
      * Wait for hdcd to open /dev/usb-ffs/hdc/ep0 and write USB descriptors (creates ep1).
-     * If hdcd started before FunctionFS was mounted, restart it once after a short wait.
+     * If hdcd has been running for ~4s without creating ep1, restart it once.
      */
     snprintf(ffs_ep1, sizeof(ffs_ep1), "%s/ep1", ffs_hdc);
     int ep1_ready = 0;
+    int hdcd_seen_ticks = 0;
     int nudged_hdcd = 0;
-    for (int i = 0; i < 480; i++) {
+    for (int i = 0; i < 720; i++) {
         struct stat st;
         if (stat(ffs_ep1, &st) == 0) {
             ep1_ready = 1;
             break;
         }
-        if (i == 60 && !nudged_hdcd) {
+        if (!nudged_hdcd) {
             pid_t hp = find_hdcd_pid(proc_base);
             if (hp > 0) {
-                snprintf(msg, sizeof(msg), "<5>[oxygen_usb] restarting hdcd (pid=%d) for ffs.hdc\n", (int)hp);
-                klog(msg);
-                (void)kill(hp, SIGTERM);
-                nudged_hdcd = 1;
+                hdcd_seen_ticks++;
+                if (hdcd_seen_ticks >= 16) {
+                    snprintf(msg, sizeof(msg), "<5>[oxygen_usb] restarting hdcd (pid=%d) for ffs.hdc\n", (int)hp);
+                    klog(msg);
+                    (void)kill(hp, SIGTERM);
+                    nudged_hdcd = 1;
+                }
             }
         }
         usleep(250000);
