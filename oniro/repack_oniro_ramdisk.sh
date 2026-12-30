@@ -26,6 +26,17 @@ cp -a "$FW_STAGE/firmware/qcom/msm8953/xiaomi/oxygen/." "$WORK/lib/firmware/qcom
 cp -a "$FW_STAGE/firmware/qcom/a530_"*.fw "$WORK/lib/firmware/qcom/" 2>/dev/null || true
 cp -a "$FW_STAGE/firmware/a530_"*.fw "$WORK/lib/firmware/" 2>/dev/null || true
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CC="${CROSS_COMPILE:-aarch64-linux-gnu-}gcc"
+
+if [[ -f "$WORK/bin/init_early" && -f "$SCRIPT_DIR/oxygen_preinit.c" ]]; then
+    echo "==> Compiling & installing static C /bin/oxygen_preinit (wait for eMMC before init_early coldboot)"
+    "$CC" -static -O2 -Wall -Wextra -Werror \
+        -o "$WORK/bin/oxygen_preinit" "$SCRIPT_DIR/oxygen_preinit.c"
+    chmod 0755 "$WORK/bin/oxygen_preinit"
+    ln -sfn bin/oxygen_preinit "$WORK/init"
+fi
+
 echo "==> Repacking $OUT_RD"
 find "$WORK" -mindepth 1 -printf "%P\n" | sort | \
     cpio -D "$WORK" -H newc -o --quiet | \
