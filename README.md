@@ -2,6 +2,10 @@
 
 Linux `6.6.12` (close-to-mainline) kernel for **Xiaomi Mi Max 2 (`oxygen` / Qualcomm MSM8953)** adapted with core **OpenHarmony 7.0 Release** kernel features.
 
+```txt
+NGL It will unmaintained
+```
+
 ## Upstream Bases
 - **SoC / Mainline Base:** [`msm8953-mainline/linux`](https://github.com/msm8953-mainline/linux) branch `6.6.12/main`
 - **Device Tree Backport:** `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts` backported from `msm8953-mainline/linux` branch `7.1.3/main` (adapted to `6.6.12` DTSI labels: `lab_vreg`/`ibb_vreg`, `cdc_pdm_lines_*_act`/`sus`, `&gpu { zap-shader { ... }; }`, and `&panel`)
