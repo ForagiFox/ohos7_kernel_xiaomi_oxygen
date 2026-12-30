@@ -99,6 +99,10 @@ done
 chmod 666 /dev/console /dev/null /dev/zero /dev/tty /dev/tty0 /dev/fb0 \
           /dev/access_token_id /dev/ashmem /dev/binder /dev/hwbinder /dev/vndbinder 2>/dev/null || true
 chmod 666 /dev/dri/* /dev/input/* 2>/dev/null || true
+# Use fbdev (/dev/graphics/fb0) directly: bin/updater's DrmDriver crashes (SIGSEGV/rc=139) on MSM8953
+if [ -d /dev/dri ] && [ -e /dev/graphics/fb0 ]; then
+    mv /dev/dri /dev/dri_off 2>/dev/null || true
+fi
 exit 0
 EOF
 chmod 0755 "$WORK/bin/oxygen_setup.sh"
@@ -129,25 +133,32 @@ for name in ("menu.json", "confirm.json", "upd.json"):
 PY
 fi
 
-echo "==> Installing /bin/updater_run.sh wrapper (separate log + DRM->fbdev fallback)"
+echo "==> Installing /bin/updater_run.sh wrapper (unbind fbcon during UI + clean fallback)"
 cat > "$WORK/bin/updater_run.sh" <<'EOF'
 #!/bin/sh
+# Silence kernel/init fbcon drawing so official updater UI is not overwritten by text boxes
+OLD_PRINTK="$(cat /proc/sys/kernel/printk 2>/dev/null || echo '7 4 1 7')"
+echo "0 0 0 0" > /proc/sys/kernel/printk 2>/dev/null || true
+echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
+printf '\033[?25l' > /dev/tty0 2>/dev/null || true
+for vc in /sys/class/vtconsole/vtcon*; do
+    if grep -qi "frame buffer" "$vc/name" 2>/dev/null; then
+        echo 0 > "$vc/bind" 2>/dev/null || true
+    fi
+done
+
 /bin/updater > /tmp/updater_stdio.log 2>&1
 RC=$?
-if [ "$RC" -ne 0 ]; then
-    echo "=== [updater/DRM] exited rc=$RC ===" > /dev/console
-    grep -iE 'Drm|Fbdev|fb0|GraphicEngine|error|fail|ReadUpdater|input_event|page|mode' /tmp/updater.log 2>/dev/null | tail -n 20 > /dev/console || true
-    if [ -d /dev/dri ] && [ -e /dev/graphics/fb0 ]; then
-        echo "=== [updater] retrying with fbdev (/dev/graphics/fb0) ===" > /dev/console
-        mv /dev/dri /dev/dri_off 2>/dev/null || true
-        sleep 1
-        /bin/updater > /tmp/updater_fb_stdio.log 2>&1
-        RC2=$?
-        echo "=== [updater/fbdev] exited rc=$RC2 ===" > /dev/console
-        tail -n 25 /tmp/updater.log > /dev/console 2>/dev/null || true
-        exit $RC2
+
+# Restore console only if updater exits
+for vc in /sys/class/vtconsole/vtcon*; do
+    if grep -qi "frame buffer" "$vc/name" 2>/dev/null; then
+        echo 1 > "$vc/bind" 2>/dev/null || true
     fi
-fi
+done
+echo "$OLD_PRINTK" > /proc/sys/kernel/printk 2>/dev/null || true
+echo "=== [updater/fbdev] exited rc=$RC ===" > /dev/console
+tail -n 25 /tmp/updater.log > /dev/console 2>/dev/null || true
 exit $RC
 EOF
 chmod 0755 "$WORK/bin/updater_run.sh"
