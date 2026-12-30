@@ -8,12 +8,13 @@ set -euo pipefail
 #   - Populate /dev from devtmpfs via /bin/oxygen_setup.sh in pre-init
 #   - Register missing "updater" service in /etc/updater_common.cfg
 #
-# Usage: ./fix_updater_ramdisk.sh <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]
+# Usage: ./fix_updater_ramdisk.sh <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir] [libhdi_input.z.so]
 
-IN_RD="${1:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
-BUNDLE="${2:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
-OUT_RD="${3:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
+IN_RD="${1:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir] [libhdi_input.z.so]}"
+BUNDLE="${2:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir] [libhdi_input.z.so]}"
+OUT_RD="${3:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir] [libhdi_input.z.so]}"
 RES_DIR="${4:-}"
+HDI_INPUT_SHIM="${5:-}"
 
 WORK="$(mktemp -d)"
 FW_STAGE="$(mktemp -d)"
@@ -52,6 +53,23 @@ mkdir -p \
     "$WORK/dev/cpuset/system-background" \
     "$WORK/vendor/etc" \
     "$WORK/etc/param/ohos_const"
+
+if [[ ! -L "$WORK/vendor/lib64" && ! -d "$WORK/vendor/lib64" ]]; then
+    ln -s /lib64 "$WORK/vendor/lib64"
+fi
+
+if [[ -n "$HDI_INPUT_SHIM" && -f "$HDI_INPUT_SHIM" ]]; then
+    echo "==> Installing Linux evdev HDI input shim -> /lib64/passthrough/indirect/libhdi_input.z.so"
+    mkdir -p "$WORK/lib64/passthrough/indirect"
+    cp -f "$HDI_INPUT_SHIM" "$WORK/lib64/passthrough/indirect/libhdi_input.z.so"
+    chmod 0755 "$WORK/lib64/passthrough/indirect/libhdi_input.z.so"
+    # ld-musl-aarch64.path includes /lib64 (not /lib64/passthrough or .../indirect),
+    # so expose both the HDI passthrough service and our evdev shim in /lib64.
+    ln -sfn passthrough/indirect/libhdi_input.z.so "$WORK/lib64/libhdi_input.z.so"
+    if [[ -f "$WORK/lib64/passthrough/libinput_interfaces_service_1.0.z.so" ]]; then
+        ln -sfn passthrough/libinput_interfaces_service_1.0.z.so "$WORK/lib64/libinput_interfaces_service_1.0.z.so"
+    fi
+fi
 
 echo "==> Installing fstab.updater for Xiaomi Mi Max 2 (oxygen)"
 cat > "$WORK/etc/fstab.updater" <<'EOF'
@@ -147,6 +165,18 @@ for vc in /sys/class/vtconsole/vtcon*; do
     fi
 done
 
+# Refresh /dev/input from devtmpfs right before ScanInputDevice() in case
+# ft5406_ts finished deferred I2C probe after pre-init oxygen_setup.sh ran.
+for try in 1 2 3 4 5; do
+    if [ -d /dev_real/input ]; then
+        mkdir -p /dev/input
+        cp -a -n /dev_real/input/. /dev/input/ 2>/dev/null || true
+        chmod 666 /dev/input/* 2>/dev/null || true
+    fi
+    ls /dev/input/event* >/dev/null 2>&1 && break
+    sleep 1
+done
+
 /bin/updater > /tmp/updater_stdio.log 2>&1
 RC=$?
 
@@ -158,6 +188,7 @@ for vc in /sys/class/vtconsole/vtcon*; do
 done
 echo "$OLD_PRINTK" > /proc/sys/kernel/printk 2>/dev/null || true
 echo "=== [updater/fbdev] exited rc=$RC ===" > /dev/console
+cat /tmp/hdi_input_evdev.log > /dev/console 2>/dev/null || true
 tail -n 25 /tmp/updater.log > /dev/console 2>/dev/null || true
 exit $RC
 EOF
