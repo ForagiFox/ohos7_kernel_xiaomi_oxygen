@@ -8,11 +8,12 @@ set -euo pipefail
 #   - Populate /dev from devtmpfs via /bin/oxygen_setup.sh in pre-init
 #   - Register missing "updater" service in /etc/updater_common.cfg
 #
-# Usage: ./fix_updater_ramdisk.sh <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>
+# Usage: ./fix_updater_ramdisk.sh <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]
 
-IN_RD="${1:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
-BUNDLE="${2:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
-OUT_RD="${3:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img>}"
+IN_RD="${1:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
+BUNDLE="${2:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
+OUT_RD="${3:?Usage: $0 <in-updater.img> <oxygen-firmware-ucm.tar.gz> <out-updater.img> [rk3568-resources-dir]}"
+RES_DIR="${4:-}"
 
 WORK="$(mktemp -d)"
 FW_STAGE="$(mktemp -d)"
@@ -96,6 +97,43 @@ exit 0
 EOF
 chmod 0755 "$WORK/bin/oxygen_setup.sh"
 
+if [[ -n "$RES_DIR" && -d "$RES_DIR" ]]; then
+    echo "==> Installing official OpenHarmony updater UI resources (scaled 720x1280 -> 1080x1920)"
+    mkdir -p "$WORK/resources" "$WORK/data/updater"
+    cp -a "$RES_DIR/pages" "$RES_DIR/images" "$RES_DIR/string" "$WORK/resources/"
+    printf 'en' > "$WORK/data/updater/locale"
+    python3 - "$WORK/resources/pages" <<'PY'
+import json, pathlib, sys
+pages_dir = pathlib.Path(sys.argv[1])
+scale_keys = {"x", "y", "w", "h", "fontSize", "width", "height"}
+def scale_obj(obj):
+    if isinstance(obj, dict):
+        return {
+            k: (int(round(v * 1.5)) if k in scale_keys and isinstance(v, (int, float)) else scale_obj(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [scale_obj(v) for v in obj]
+    return obj
+for name in ("menu.json", "confirm.json", "upd.json"):
+    p = pages_dir / name
+    if p.exists():
+        data = json.loads(p.read_text(encoding="utf-8"))
+        p.write_text(json.dumps(scale_obj(data), indent=4, ensure_ascii=False), encoding="utf-8")
+PY
+fi
+
+echo "==> Installing /bin/updater_run.sh wrapper (log exit/crash cleanly to console)"
+cat > "$WORK/bin/updater_run.sh" <<'EOF'
+#!/bin/sh
+/bin/updater > /tmp/updater.log 2>&1
+RC=$?
+echo "=== [updater] exited rc=$RC ===" > /dev/console
+tail -n 30 /tmp/updater.log > /dev/console 2>/dev/null || true
+exit $RC
+EOF
+chmod 0755 "$WORK/bin/updater_run.sh"
+
 echo "==> Patching /etc/updater_common.cfg (run oxygen_setup.sh + add updater service)"
 cat > "$WORK/etc/updater_common.cfg" <<'EOF'
 {
@@ -142,10 +180,10 @@ cat > "$WORK/etc/updater_common.cfg" <<'EOF'
     ],
     "services" : [{
             "name" : "updater",
-            "path" : ["/bin/updater"],
+            "path" : ["/bin/sh", "/bin/updater_run.sh"],
             "uid" : 0,
             "gid" : [0, 1003, 1004, 1007],
-            "once" : 0,
+            "once" : 1,
             "importance" : 0,
             "sandbox" : 0
         }
