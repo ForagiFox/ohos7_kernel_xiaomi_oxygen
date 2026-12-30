@@ -85,6 +85,12 @@ if [ -d /dev_real ]; then
     done
 fi
 [ -e /dev/graphics/fb0 ] || { [ -e /dev/fb0 ] && ln -sf /dev/fb0 /dev/graphics/fb0; }
+mkdir -p /dev/block/by-name
+[ -e /dev/block/mmcblk0p43 ] && ln -sf /dev/block/mmcblk0p43 /dev/block/by-name/misc
+[ -e /dev/block/mmcblk0p64 ] && ln -sf /dev/block/mmcblk0p64 /dev/block/by-name/cust
+[ -e /dev/block/mmcblk0p64 ] && ln -sf /dev/block/mmcblk0p64 /dev/block/by-name/vendor
+[ -e /dev/block/mmcblk0p65 ] && ln -sf /dev/block/mmcblk0p65 /dev/block/by-name/system
+[ -e /dev/block/mmcblk0p66 ] && ln -sf /dev/block/mmcblk0p66 /dev/block/by-name/userdata
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t binder binder /dev/binderfs 2>/dev/null || true
 for b in binder hwbinder vndbinder; do
@@ -123,13 +129,25 @@ for name in ("menu.json", "confirm.json", "upd.json"):
 PY
 fi
 
-echo "==> Installing /bin/updater_run.sh wrapper (log exit/crash cleanly to console)"
+echo "==> Installing /bin/updater_run.sh wrapper (separate log + DRM->fbdev fallback)"
 cat > "$WORK/bin/updater_run.sh" <<'EOF'
 #!/bin/sh
-/bin/updater > /tmp/updater.log 2>&1
+/bin/updater > /tmp/updater_stdio.log 2>&1
 RC=$?
-echo "=== [updater] exited rc=$RC ===" > /dev/console
-tail -n 30 /tmp/updater.log > /dev/console 2>/dev/null || true
+if [ "$RC" -ne 0 ]; then
+    echo "=== [updater/DRM] exited rc=$RC ===" > /dev/console
+    grep -iE 'Drm|Fbdev|fb0|GraphicEngine|error|fail|ReadUpdater|input_event|page|mode' /tmp/updater.log 2>/dev/null | tail -n 20 > /dev/console || true
+    if [ -d /dev/dri ] && [ -e /dev/graphics/fb0 ]; then
+        echo "=== [updater] retrying with fbdev (/dev/graphics/fb0) ===" > /dev/console
+        mv /dev/dri /dev/dri_off 2>/dev/null || true
+        sleep 1
+        /bin/updater > /tmp/updater_fb_stdio.log 2>&1
+        RC2=$?
+        echo "=== [updater/fbdev] exited rc=$RC2 ===" > /dev/console
+        tail -n 25 /tmp/updater.log > /dev/console 2>/dev/null || true
+        exit $RC2
+    fi
+fi
 exit $RC
 EOF
 chmod 0755 "$WORK/bin/updater_run.sh"
