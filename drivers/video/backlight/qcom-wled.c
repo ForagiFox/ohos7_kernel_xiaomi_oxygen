@@ -181,6 +181,7 @@ struct wled_config {
 struct wled {
 	const char *name;
 	struct device *dev;
+	struct backlight_device *bl;
 	struct regmap *regmap;
 	struct mutex lock;	/* Lock to avoid race from thread irq handler */
 	ktime_t last_short_event;
@@ -1714,8 +1715,38 @@ static int wled_probe(struct platform_device *pdev)
 	bl = devm_backlight_device_register(&pdev->dev, wled->name,
 					    &pdev->dev, wled,
 					    &wled_ops, &props);
-	return PTR_ERR_OR_ZERO(bl);
+	if (IS_ERR(bl))
+		return PTR_ERR(bl);
+
+	wled->bl = bl;
+	return 0;
 };
+
+static int wled_suspend(struct device *dev)
+{
+	struct wled *wled = dev_get_drvdata(dev);
+	int rc;
+
+	mutex_lock(&wled->lock);
+	rc = wled_module_enable(wled, false);
+	if (rc == 0)
+		wled->brightness = 0;
+	mutex_unlock(&wled->lock);
+
+	return rc;
+}
+
+static int wled_resume(struct device *dev)
+{
+	struct wled *wled = dev_get_drvdata(dev);
+
+	if (!wled->bl)
+		return 0;
+
+	return backlight_update_status(wled->bl);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(wled_pm_ops, wled_suspend, wled_resume);
 
 static void wled_remove(struct platform_device *pdev)
 {
@@ -1745,6 +1776,7 @@ static struct platform_driver wled_driver = {
 	.driver	= {
 		.name = "qcom,wled",
 		.of_match_table	= wled_match_table,
+		.pm = pm_sleep_ptr(&wled_pm_ops),
 	},
 };
 

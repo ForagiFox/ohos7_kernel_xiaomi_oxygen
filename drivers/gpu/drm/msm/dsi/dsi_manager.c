@@ -3,10 +3,24 @@
  * Copyright (c) 2015, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/backlight.h>
+
 #include "drm/drm_bridge_connector.h"
 
 #include "msm_kms.h"
 #include "dsi.h"
+
+static struct drm_property *msm_dsi_brightness_prop;
+static struct drm_connector_funcs msm_dsi_connector_funcs;
+static int (*msm_dsi_orig_atomic_set_prop)(struct drm_connector *connector,
+					   struct drm_connector_state *state,
+					   struct drm_property *property,
+					   uint64_t val);
+static int (*msm_dsi_orig_atomic_get_prop)(struct drm_connector *connector,
+					   const struct drm_connector_state *state,
+					   struct drm_property *property,
+					   uint64_t *val);
+static u32 msm_dsi_brightness_val = 128;
 
 #define DSI_CLOCK_MASTER	DSI_0
 #define DSI_CLOCK_SLAVE		DSI_1
@@ -503,6 +517,86 @@ fail:
 	return ERR_PTR(ret);
 }
 
+static int msm_dsi_connector_atomic_set_prop(struct drm_connector *connector,
+					       struct drm_connector_state *state,
+					       struct drm_property *property,
+					       uint64_t val)
+{
+	if (property == msm_dsi_brightness_prop) {
+		struct backlight_device *bl;
+		u32 level = (val > 255) ? 255 : (u32)val;
+
+		msm_dsi_brightness_val = level;
+		bl = backlight_device_get_by_name("backlight");
+		if (bl) {
+			u32 bl_val = (level * bl->props.max_brightness + 127) / 255;
+
+			backlight_device_set_brightness(bl, bl_val);
+			put_device(&bl->dev);
+		}
+		return 0;
+	}
+
+	if (msm_dsi_orig_atomic_set_prop)
+		return msm_dsi_orig_atomic_set_prop(connector, state, property, val);
+
+	return -EINVAL;
+}
+
+static int msm_dsi_connector_atomic_get_prop(struct drm_connector *connector,
+					       const struct drm_connector_state *state,
+					       struct drm_property *property,
+					       uint64_t *val)
+{
+	if (property == msm_dsi_brightness_prop) {
+		*val = msm_dsi_brightness_val;
+		return 0;
+	}
+
+	if (msm_dsi_orig_atomic_get_prop)
+		return msm_dsi_orig_atomic_get_prop(connector, state, property, val);
+
+	return -EINVAL;
+}
+
+static void msm_dsi_attach_brightness_prop(struct drm_device *dev,
+					   struct drm_connector *connector)
+{
+	struct backlight_device *bl;
+
+	if (!msm_dsi_brightness_prop) {
+		msm_dsi_brightness_prop = drm_property_create_range(dev, 0,
+								    "brightness",
+								    0, 255);
+		if (!msm_dsi_brightness_prop)
+			return;
+	}
+
+	bl = backlight_device_get_by_name("backlight");
+	if (bl && bl->props.max_brightness > 0) {
+		msm_dsi_brightness_val = (bl->props.brightness * 255 +
+					  bl->props.max_brightness / 2) /
+					 bl->props.max_brightness;
+		if (msm_dsi_brightness_val > 255)
+			msm_dsi_brightness_val = 255;
+		put_device(&bl->dev);
+	} else if (bl) {
+		put_device(&bl->dev);
+	}
+
+	if (connector->funcs && connector->funcs != &msm_dsi_connector_funcs) {
+		msm_dsi_connector_funcs = *connector->funcs;
+		msm_dsi_orig_atomic_set_prop = connector->funcs->atomic_set_property;
+		msm_dsi_orig_atomic_get_prop = connector->funcs->atomic_get_property;
+		msm_dsi_connector_funcs.atomic_set_property = msm_dsi_connector_atomic_set_prop;
+		msm_dsi_connector_funcs.atomic_get_property = msm_dsi_connector_atomic_get_prop;
+		connector->funcs = &msm_dsi_connector_funcs;
+	}
+
+	drm_object_attach_property(&connector->base, msm_dsi_brightness_prop,
+				   msm_dsi_brightness_val);
+}
+
 int msm_dsi_manager_ext_bridge_init(u8 id)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
@@ -545,6 +639,8 @@ int msm_dsi_manager_ext_bridge_init(u8 id)
 			DRM_ERROR("Unable to create bridge connector\n");
 			return PTR_ERR(connector);
 		}
+
+		msm_dsi_attach_brightness_prop(dev, connector);
 
 		ret = drm_connector_attach_encoder(connector, encoder);
 		if (ret < 0)
