@@ -801,6 +801,7 @@ static int qcom_fg_gen3_get_temp_threshold(struct qcom_fg_chip *chip,
 static enum power_supply_property qcom_fg_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -829,6 +830,9 @@ static int qcom_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		/* Get property from charger */
 		ret = power_supply_get_property(chip->chg_psy, psp, val);
+		break;
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
@@ -877,7 +881,7 @@ static void qcom_fg_external_power_changed(struct power_supply *psy)
 }
 
 static const struct power_supply_desc batt_psy_desc = {
-	.name = "qcom-battery",
+	.name = "battery",
 	.type = POWER_SUPPLY_TYPE_BATTERY,
 	.properties = qcom_fg_props,
 	.num_properties = ARRAY_SIZE(qcom_fg_props),

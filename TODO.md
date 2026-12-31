@@ -15,14 +15,13 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [x] **Display brightness control:** DRM connector property `"brightness"` (`0..255`) in `drivers/gpu/drm/msm/dsi/dsi_manager.c` backed by `pmi8950_wled` (`0..4095`)
 - [x] **UI & icon scaling (DPI):** `<dpi>360</dpi>` in `/vendor/etc/window/resources/display_manager_config.xml` (`VirtualPixelRatio: 2.25`, `480×853` vp)
 - [x] **Power button backlight off:** patched `DrmDisplay::SetDisplayPowerStatus()` (`oniro/patch_composer_power.py`) + `PM` suspend/resume in `drivers/video/backlight/qcom-wled.c` (`brightness=0 actual=0`)
-- [x] **Wi-Fi (`wcn36xx`):** built-in `QCOM_WCNSS_PIL`, `QRTR`, `QRTR_SMD`, `CFG80211`, `MAC80211`, `WCN36XX` + `wcnss.{mdt,b*}` from `modem` partition in `/vendor/firmware/`; verified connected (`192.168.1.25`), `ping 1.1.1.1` (3/3, 0% loss), `ping example.com` (2/2, 0% loss), DNS & NTP synced
+- [x] **Wi-Fi (`wcn36xx`):** built-in `QCOM_WCNSS_PIL`, `QRTR`, `QRTR_SMD`, `CFG80211`, `MAC80211`, `WCN36XX` + `wcnss.{mdt,b*}` from `modem` partition in `/vendor/firmware/`; auto-boots via `firmware_class.path=/vendor/firmware` + `start_wcnss_remoteproc()` in `oniro/oxygen_preinit.c`; verified auto-connect (`192.168.1.25`), `ping 1.1.1.1` (3/3, 0% loss), `ping example.com` (2/2, 0% loss)
+- [x] **Bluetooth (`btqcomsmd` / `hci0`):** kernel `hci0` + `rfkill0` auto-live; `oniro/libbt_vendor_oxygen.c` shim with H4 reassembly pump + async `BT_OP_INIT` callback (`100ms`) keeps `bluetooth_service` alive past the 5s `HciOnHDIInitedTimerTimeout` watchdog (Classic+BLE discovery verified)
+- [x] **Battery indicator (`qcom_fg`):** renamed `power_supply` from `qcom-battery` to `battery` and exposed `POWER_SUPPLY_PROP_PRESENT = 1` in `drivers/power/supply/qcom_fg.c`; verified live in OHOS `BatteryService` (`capacity: 99`, `voltage: 4323552`, `nowCurrent: 140837`, `temperature: 335`, `present: 1`, `technology: Li-ion`, `pluggedType: 2`)
 
 ## Next / Pending
-- [x] **Bluetooth (`btqcomsmd` / `hci0`):** kernel `hci0` + `rfkill0` live; `oniro/libbt_vendor_oxygen.c` shim with H4 reassembly pump + async `BT_OP_INIT` callback (`100ms`) keeps `bluetooth_service` alive past the 5s `HciOnHDIInitedTimerTimeout` watchdog (`6042` running >30s, Classic+BLE discovery verified)
-- [ ] **Persist Wi-Fi/BT auto-boot:** change cmdline `firmware_class.path=/vendor/firmware` (single path, no `:`) and auto-start `remoteproc0` after `/vendor` mounts in `oxygen_preinit.c`
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Physical & capacitive keys:** capacitive Recents/Home/Back (`ft5406` firmware), Volume Up/Down (`gpio-keys`/`pm8941_resin`), Power short press behavior
-- [ ] **Battery indicator stuck at 100%?** `/sys/class/power_supply/qcom-battery` reports real `99%` / `4.35 V`, but OHOS `BatteryService` reports `capacity: 100, voltage: -1, present: 0`
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
 - [ ] **Audio (loudspeaker & earpiece):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`audio/`)
 - [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)

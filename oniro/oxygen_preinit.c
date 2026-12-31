@@ -549,6 +549,51 @@ static void setup_usb_hdc_gadget(void)
     }
 }
 
+static void start_wcnss_remoteproc(void)
+{
+    char state[32];
+    const char *fw_path = "/sys/module/firmware_class/parameters/path";
+    const char *rp_state = "/sys/class/remoteproc/remoteproc0/state";
+
+    (void)write_sys_str(fw_path, "/vendor/firmware");
+
+    /* Wait up to ~5s for /vendor/firmware/wcnss.mdt and remoteproc0 to appear */
+    int ready = 0;
+    for (int i = 0; i < 20; i++) {
+        struct stat a, b;
+        if (stat("/vendor/firmware/wcnss.mdt", &a) == 0 && stat(rp_state, &b) == 0) {
+            ready = 1;
+            break;
+        }
+        usleep(250000);
+    }
+    if (!ready) {
+        klog("<4>[oxygen_wcnss] wcnss.mdt or remoteproc0 not ready\n");
+        return;
+    }
+
+    int fd = open(rp_state, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        ssize_t n = read(fd, state, sizeof(state) - 1);
+        close(fd);
+        if (n > 0) {
+            state[n] = '\0';
+            if (strncmp(state, "running", 7) == 0) {
+                klog("<5>[oxygen_wcnss] remoteproc0 already running\n");
+                return;
+            }
+        }
+    }
+
+    if (write_sys_str(rp_state, "start\n") == 0) {
+        klog("<5>[oxygen_wcnss] started remoteproc0 (Wi-Fi/BT)\n");
+    } else {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "<4>[oxygen_wcnss] start remoteproc0 failed errno=%d\n", errno);
+        klog(msg);
+    }
+}
+
 static void start_binderfs_helper(void)
 {
     pid_t pid = fork();
@@ -621,6 +666,7 @@ static void start_binderfs_helper(void)
     /* Ensure binderfs/dev symlinks are present in real live /dev post-switch_root. */
     ensure_binderfs_and_devs("/dev");
     usleep(500000);
+    start_wcnss_remoteproc();
     setup_usb_hdc_gadget();
     _exit(0);
 }
