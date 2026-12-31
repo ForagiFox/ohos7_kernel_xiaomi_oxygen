@@ -9,23 +9,26 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [x] USB `hdc` root shell (`12d1:5000`, `oxygen-ohos7`) via `qcom-smbchg` + `dwc3-qcom` + `configfs` `ffs.hdc`
 - [x] `zram0` swap (`1 GiB`)
 - [x] **Graphics / GPU hardware acceleration — Adreno A506 (`FD506`)**
-  - Clean Mesa `25.0.7` Freedreno build (`oniro/mesa-patches/freedreno-a506-ohos7.patch`):
-    1. `fd5_emit.c`: preserve A506 `RB_DBG_ECO_CNTL = 0x00100200` and `VPC_DBG_ECO_CNTL = 0x00800400`
-    2. `glsl_parser_extras.cpp`: allow `#version 320 es` shaders on GLES `3.1` contexts (fixes black screen from `CompThread_0` & `RSUniRenderThre` shader compile failures)
+  - Clean Mesa `25.0.7` Freedreno build (`oniro/mesa-patches/freedreno-a506-ohos7.patch`)
   - Verified smooth on real Mi Max 2; repacked into `vendor-oxygen.img.zst` on `file-upload`
 - [x] Combined `lk2nd` + Oniro `boot` image (`ohos7-oniro-lk2nd-boot-oxygen.img` on `file-upload`) with 1.5s **Volume Down** fastboot poll window (no Volume Up needed)
-- [x] **Display brightness control:** exposed DRM connector property `"brightness"` (`0..255`) in `drivers/gpu/drm/msm/dsi/dsi_manager.c` backed by `pmi8950_wled` (`0..4095`); verified end-to-end via `power-shell display -s` and real UI slider
-- [x] **UI & icon scaling (DPI):** updated `/vendor/etc/window/resources/display_manager_config.xml` `<dpi>360</dpi>` (`VirtualPixelRatio: 2.25`, `480×853` vp, matching Mi Max 2 physical `343` dpi); verified on real device
-- [x] **Power button backlight off:** patched `DrmDisplay::SetDisplayPowerStatus()` in `libdisplay_composer_vendor.z.so` (`oniro/patch_composer_power.py`) to save brightness and call `SetBrightness(0)` on screen off (restoring on wake), plus added `PM` suspend/resume callbacks in `drivers/video/backlight/qcom-wled.c` (`brightness=0 actual=0` verified on real device)
+- [x] **Display brightness control:** DRM connector property `"brightness"` (`0..255`) in `drivers/gpu/drm/msm/dsi/dsi_manager.c` backed by `pmi8950_wled` (`0..4095`)
+- [x] **UI & icon scaling (DPI):** `<dpi>360</dpi>` in `/vendor/etc/window/resources/display_manager_config.xml` (`VirtualPixelRatio: 2.25`, `480×853` vp)
+- [x] **Power button backlight off:** patched `DrmDisplay::SetDisplayPowerStatus()` (`oniro/patch_composer_power.py`) + `PM` suspend/resume in `drivers/video/backlight/qcom-wled.c` (`brightness=0 actual=0`)
+- [x] **Wi-Fi (`wcn36xx`):** built-in `QCOM_WCNSS_PIL`, `QRTR`, `QRTR_SMD`, `CFG80211`, `MAC80211`, `WCN36XX` + `wcnss.{mdt,b*}` from `modem` partition in `/vendor/firmware/`; verified connected (`192.168.1.25`), `ping 1.1.1.1` (3/3, 0% loss), `ping example.com` (2/2, 0% loss), DNS & NTP synced
 
 ## Next / Pending
-- [ ] **Real `s2idle` auto-sleep:** short Power press turns off display & backlight (`INACTIVE`), but does not enter `s2idle` yet (`SystemAutoSleepTime` is `-1` in `power_mode_config.xml`, `power_suspend.json` has `action: 0`)
-- [ ] **Wi-Fi (`wcn36xx`):** cannot toggle on yet (check kernel config, `qcom_wcnss_pil`/firmware, `wpa_supplicant`, HDI)
-- [ ] **Bluetooth:** cannot toggle on yet (check `bt_qca`/SMD/HCI/firmware/HDI)
+- [x] **Bluetooth (`btqcomsmd` / `hci0`):** kernel `hci0` + `rfkill0` live; `oniro/libbt_vendor_oxygen.c` shim with H4 reassembly pump + async `BT_OP_INIT` callback (`100ms`) keeps `bluetooth_service` alive past the 5s `HciOnHDIInitedTimerTimeout` watchdog (`6042` running >30s, Classic+BLE discovery verified)
+- [ ] **Persist Wi-Fi/BT auto-boot:** change cmdline `firmware_class.path=/vendor/firmware` (single path, no `:`) and auto-start `remoteproc0` after `/vendor` mounts in `oxygen_preinit.c`
+- [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Physical & capacitive keys:** capacitive Recents/Home/Back (`ft5406` firmware), Volume Up/Down (`gpio-keys`/`pm8941_resin`), Power short press behavior
-- [ ] **Battery indicator stuck at 100%?** Check `/sys/class/power_supply/*` fuel gauge vs OHOS `BatteryService` (verify if real % is reported or mocked at 100%)
-- [ ] **USB `hdc` reconnect bug:** after unplugging and replugging the USB cable, the Mi Max 2 stops re-enumerating (`12d1:5000`) / reconnecting `hdc` until reboot (check `dwc3-qcom` / `qcom-smbchg` extcon role switch, `hdcd`, and `oxygen_preinit.c` UDC rebind)
-- [ ] **Cleanup:** persist USB `hdc` params (`hardware_emulator.para`), `<dpi>360</dpi>`, and patched `libdisplay_composer_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
+- [ ] **Battery indicator stuck at 100%?** `/sys/class/power_supply/qcom-battery` reports real `99%` / `4.35 V`, but OHOS `BatteryService` reports `capacity: 100, voltage: -1, present: 0`
+- [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
+- [ ] **Audio (loudspeaker & earpiece):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`audio/`)
+- [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
+- [ ] **Modem (SIM / calls / SMS / mobile data):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
+- [ ] **Hardware video decoding (Venus):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`video/`)
+- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, `wcnss.{mdt,b*}`, and `libbt_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
 
 ## Deferred (waiting on mainline drivers)
-- [ ] **Audio / Sensors / Modem:** deferred until mainline MSM8953 drivers/support are ready
+- [ ] **Sensors:** deferred until mainline MSM8953 support is ready
