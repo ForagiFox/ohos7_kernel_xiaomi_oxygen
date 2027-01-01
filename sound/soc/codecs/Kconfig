@@ -1761,6 +1761,10 @@ config SND_SOC_TAS2552
 	tristate "Texas Instruments TAS2552 Mono Audio amplifier"
 	depends on I2C
 
+config SND_SOC_TAS2560
+	tristate "Texas Instruments TAS2560 Mono Class-D Smart Amplifier"
+	depends on I2C
+
 config SND_SOC_TAS2562
 	tristate "Texas Instruments TAS2562 Mono Audio amplifier"
 	depends on I2C

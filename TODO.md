@@ -25,12 +25,17 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - Updated `oniro/oxygen_preinit.c` to start WCNSS (`a204000.remoteproc`) and ADSP (`c200000.remoteproc`) by name (fixing `remoteproc0` shift) and auto-bind `1d00000.venus`
   - Applied `nura-drivers` patches: `dw9768` (`dongwoon,dw9763`), `leds-aw2013` (no writes while off), and `camss` MSM8953 (`200/266.67 MHz` CSIPHY timer only)
   - Verified on boot: `wlan0`, `hci0`, `ADSP` (`running`), `Venus` (`/dev/video0`, `/dev/video1`), `white:indicator` (`aw2013`) all live; Modem (`4080000.remoteproc`) verified bootable live
+- [x] **Audio kernel bring-up (`nura-drivers` phase 2 — `tas2560` + `qdsp6` + `fastrpc`):**
+  - Ported `sound/soc/codecs/tas2560.c` (using `mutex_init()` for Linux `6.6.12`) and wired `SND_SOC_TAS2560` into Kconfig/Makefile
+  - Added `speaker_amp@4c` (reset GPIO 20), `earpiece_amp@4f` (reset GPIO 127), `quinary-mi2s` RX/TX DAI links, and `fastrpc` (`adsp`) node in `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts`
+  - Built-in `QCOM_APR`, `SND_SOC_APQ8016_SBC`, `SND_SOC_QDSP6`, `SND_SOC_QDSP6_Q6VOICE`, `SND_SOC_MSM8916_WCD_ANALOG/DIGITAL`, `SND_SOC_TAS2560`
+  - Verified on real hardware (`#9`): `0 [xiaomioxygen]: xiaomi-oxygen` in `/proc/asound/cards`, `/dev/snd/{controlC0,pcmC0D0p,pcmC0D1c,pcmC0D2p,pcmC0D4p,pcmC0D4c,comprC0D3}`, `/dev/fastrpc-adsp`, and both `0-004c` / `0-004f` probed
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
-- [ ] **Audio (loudspeaker & earpiece):** port `tas2560` driver + `msm8953-xiaomi-oxygen-speaker.dtsi` + FastRPC (`hexagonrpcd`) from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
+- [ ] **Audio userspace (loudspeaker & earpiece sound output):** run FastRPC daemon (`hexagonrpcd` serving `tas2560_{aac,ssi}.bin` to ADSP SmartAmp) + wire OHOS `audio_host` / ALSA permissions (`chown system:audio /dev/snd/*`)
 - [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** port `imx386.c`, `s5k5e8.c`, `leds-qcom-pmi8950-torch.c` + DTS from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
 - [ ] **Modem (SIM / calls / SMS / mobile data):** auto-start `4080000.remoteproc` + OHOS telephony/RIL integration
 - [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, and `libbt_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes

@@ -137,6 +137,63 @@
 	status = "okay";
 };
 
+&i2c_2 {
+	speaker_amp: audio-codec@4c {
+		compatible = "ti,tas2560";
+		reg = <0x4c>;
+		#sound-dai-cells = <0>;
+
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+
+		ti,load-ohms = <8>;
+		ti,asi-channel = <2>;	/* (L + R) / 2 */
+
+		sound-name-prefix = "Speaker";
+	};
+
+	earpiece_amp: audio-codec@4f {
+		compatible = "ti,tas2560";
+		reg = <0x4f>;
+		#sound-dai-cells = <0>;
+
+		reset-gpios = <&tlmm 127 GPIO_ACTIVE_LOW>;
+
+		ti,load-ohms = <8>;
+		ti,asi-channel = <2>;	/* (L + R) / 2 */
+
+		sound-name-prefix = "Earpiece";
+	};
+};
+
+&q6afedai {
+	dai@127 {
+		reg = <QUINARY_MI2S_RX>;
+		qcom,sd-lines = <2>;
+	};
+
+	dai@128 {
+		reg = <QUINARY_MI2S_TX>;
+		qcom,sd-lines = <0 1>;
+	};
+};
+
+&{/soc@0/remoteproc@c200000/smd-edge} {
+	fastrpc {
+		compatible = "qcom,fastrpc";
+		qcom,smd-channels = "fastrpcsmd-apps-dsp";
+		label = "adsp";
+		qcom,non-secure-domain;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cb@1 {
+			compatible = "qcom,fastrpc-compute-cb";
+			reg = <1>;
+		};
+	};
+};
+
 &sound_card {
 	model = "xiaomi-oxygen";
 
@@ -151,6 +208,38 @@
 		     &pri_mi2s_sleep>;
 
 	status = "okay";
+
+	quinary-mi2s-dai-link {
+		link-name = "Quinary MI2S";
+
+		cpu {
+			sound-dai = <&q6afedai QUINARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp>, <&earpiece_amp>;
+		};
+	};
+
+	quinary-mi2s-tx-dai-link {
+		link-name = "Quinary MI2S TX";
+
+		cpu {
+			sound-dai = <&q6afedai QUINARY_MI2S_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp>;
+		};
+	};
 };
 
 &tlmm {
