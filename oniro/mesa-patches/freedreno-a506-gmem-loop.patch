@@ -1,0 +1,98 @@
+--- /tmp/mesa-orig/mesa-25.0.7/src/gallium/drivers/freedreno/freedreno_gmem.c	2025-05-28 15:20:23.000000000 +0000
++++ /home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/9550c18c-62dd-4b6e-97e2-d33bda0785fc/scratch/mesa-25.0.7/src/gallium/drivers/freedreno/freedreno_gmem.c	2027-01-01 11:24:39.745206545 +0000
+@@ -165,6 +165,9 @@
+    bin_w = div_align(key->width, nbins_x, screen->info->tile_align_w);
+    bin_h = div_align(key->height, nbins_y, screen->info->tile_align_h);
+ 
++   if ((bin_w == 0) || (bin_h == 0))
++      return false;
++
+    if (bin_w > screen->info->tile_max_w)
+       return false;
+ 
+@@ -200,7 +203,7 @@
+    return total <= screen->gmemsize_bytes;
+ }
+ 
+-static void
++static bool
+ calc_nbins(struct gmem_key *key, struct fd_gmem_stateobj *gmem)
+ {
+    struct fd_screen *screen = gmem->screen;
+@@ -208,6 +211,9 @@
+    uint32_t max_width = screen->info->tile_max_w;
+    uint32_t max_height = screen->info->tile_max_h;
+ 
++   if (key->width == 0 || key->height == 0)
++      return false;
++
+    if (FD_DBG(MSGS)) {
+       debug_printf("binning input: cbuf cpp:");
+       for (unsigned i = 0; i < key->nr_cbufs; i++)
+@@ -233,6 +239,11 @@
+     * constraints:
+     */
+    while (!layout_gmem(key, nbins_x, nbins_y, gmem)) {
++      if ((gmem->bin_w <= screen->info->tile_align_w &&
++           gmem->bin_h <= screen->info->tile_align_h) ||
++          (nbins_x > 1024 || nbins_y > 1024)) {
++         return false;
++      }
+       if (nbins_y > nbins_x) {
+          nbins_x++;
+       } else {
+@@ -253,7 +264,7 @@
+       nbins_y--;
+    }
+ 
+-   layout_gmem(key, nbins_x, nbins_y, gmem);
++   return layout_gmem(key, nbins_x, nbins_y, gmem);
+ }
+ 
+ static struct fd_gmem_stateobj *
+@@ -271,7 +282,10 @@
+    uint32_t tpp_x, tpp_y;
+    int tile_n[npipes];
+ 
+-   calc_nbins(key, gmem);
++   if (!calc_nbins(key, gmem)) {
++      ralloc_free(gmem);
++      return NULL;
++   }
+ 
+    DBG("using %d bins of size %dx%d", gmem->nbins_x * gmem->nbins_y,
+        gmem->bin_w, gmem->bin_h);
+@@ -572,8 +586,14 @@
+       fd_gmem_reference(&last, NULL);
+    }
+ 
+-   entry = _mesa_hash_table_insert_pre_hashed(cache->ht, hash, key,
+-                                              gmem_stateobj_init(screen, key));
++   struct fd_gmem_stateobj *new_gmem = gmem_stateobj_init(screen, key);
++   if (!new_gmem) {
++      ralloc_free(key);
++      fd_screen_unlock(screen);
++      return NULL;
++   }
++
++   entry = _mesa_hash_table_insert_pre_hashed(cache->ht, hash, key, new_gmem);
+ 
+ found:
+    fd_gmem_reference(&gmem, entry->data);
+@@ -764,6 +784,7 @@
+          render_sysmem(batch);
+       ctx->stats.batch_nondraw++;
+    } else if (sysmem) {
++do_sysmem:
+       trace_render_sysmem(&batch->trace, batch->gmem);
+       trace_start_render_pass(&batch->trace, batch->gmem,
+          ctx->submit_count, pipe_surface_format(pfb->cbufs[0]),
+@@ -776,6 +797,8 @@
+       ctx->stats.batch_sysmem++;
+    } else {
+       struct fd_gmem_stateobj *gmem = lookup_gmem_state(batch, false, false);
++      if (!gmem)
++         goto do_sysmem;
+       batch->gmem_state = gmem;
+       trace_render_gmem(&batch->trace, batch->gmem, gmem->nbins_x, gmem->nbins_y,
+                         gmem->bin_w, gmem->bin_h);
