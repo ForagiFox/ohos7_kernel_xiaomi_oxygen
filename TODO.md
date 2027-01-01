@@ -19,16 +19,21 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [x] **Bluetooth (`btqcomsmd` / `hci0`):** kernel `hci0` + `rfkill0` auto-live; `oniro/libbt_vendor_oxygen.c` shim with H4 reassembly pump + async `BT_OP_INIT` callback (`100ms`) keeps `bluetooth_service` alive past the 5s `HciOnHDIInitedTimerTimeout` watchdog (Classic+BLE discovery verified)
 - [x] **Battery indicator (`qcom_fg`):** renamed `power_supply` from `qcom-battery` to `battery` and exposed `POWER_SUPPLY_PROP_PRESENT = 1` in `drivers/power/supply/qcom_fg.c`; verified live in OHOS `BatteryService` (`capacity: 99`, `voltage: 4323552`, `nowCurrent: 140837`, `temperature: 335`, `present: 1`, `technology: Li-ion`, `pluggedType: 2`)
 - [x] **Physical & capacitive keys (`edt-ft5x06.c`):** mapped `y > max_y` (`2000`) touches on `xiaomi,oxygen` to `KEY_MENU` (`x<360`), `KEY_HOMEPAGE` (`360<=x<720`), and `KEY_BACK` (`x>=720`) in `drivers/input/touchscreen/edt-ft5x06.c`; verified Home, Back, Power, and Volume Down working on hardware (Recents left key emits `KEY_MENU`, not bound to Overview by default in OHOS 7.0 SceneBoard)
+- [x] **Hardware video decoding (Venus) & subsystem auto-boot (`nura-drivers` phase 1):**
+  - Built-in `MEDIA_SUPPORT`, `V4L2_MEM2MEM_DEV`, `VIDEO_QCOM_VENUS`, `QCOM_Q6V5_PAS`, `QCOM_Q6V5_MSS`, `QCOM_FASTRPC`, `LEDS_AW2013` in `arch/arm64/configs/ohos7_oxygen.config` (`6.6.12` already sends `0xdeadb000` EOS and accepts truncated last capability)
+  - Copied `venus.*`, `adsp.*`, `modem.*`, `mba.mbn` from modem partition (`/dev/block/mmcblk0p55`) to `/vendor/firmware/`
+  - Updated `oniro/oxygen_preinit.c` to start WCNSS (`a204000.remoteproc`) and ADSP (`c200000.remoteproc`) by name (fixing `remoteproc0` shift) and auto-bind `1d00000.venus`
+  - Applied `nura-drivers` patches: `dw9768` (`dongwoon,dw9763`), `leds-aw2013` (no writes while off), and `camss` MSM8953 (`200/266.67 MHz` CSIPHY timer only)
+  - Verified on boot: `wlan0`, `hci0`, `ADSP` (`running`), `Venus` (`/dev/video0`, `/dev/video1`), `white:indicator` (`aw2013`) all live; Modem (`4080000.remoteproc`) verified bootable live
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
-- [ ] **Audio (loudspeaker & earpiece):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`audio/`)
-- [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
-- [ ] **Modem (SIM / calls / SMS / mobile data):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
-- [ ] **Hardware video decoding (Venus):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`video/`)
-- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, `wcnss.{mdt,b*}`, and `libbt_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
+- [ ] **Audio (loudspeaker & earpiece):** port `tas2560` driver + `msm8953-xiaomi-oxygen-speaker.dtsi` + FastRPC (`hexagonrpcd`) from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
+- [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** port `imx386.c`, `s5k5e8.c`, `leds-qcom-pmi8950-torch.c` + DTS from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
+- [ ] **Modem (SIM / calls / SMS / mobile data):** auto-start `4080000.remoteproc` + OHOS telephony/RIL integration
+- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, and `libbt_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
 
 ## Deferred (waiting on mainline drivers)
 - [ ] **Sensors:** deferred until mainline MSM8953 support is ready

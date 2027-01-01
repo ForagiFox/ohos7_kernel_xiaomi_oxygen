@@ -134,7 +134,7 @@ static const struct resources csiphy_res_8x53[] = {
 		.clock_rate = { { 0 },
 				{ 0 },
 				{ 0 },
-				{ 100000000, 200000000, 266666667 } },
+				{ 200000000, 266666667 } },
 		.reg = { "csiphy0", "csiphy0_clk_mux" },
 		.interrupt = { "csiphy0" }
 	},
@@ -146,7 +146,7 @@ static const struct resources csiphy_res_8x53[] = {
 		.clock_rate = { { 0 },
 				{ 0 },
 				{ 0 },
-				{ 100000000, 200000000, 266666667 } },
+				{ 200000000, 266666667 } },
 		.reg = { "csiphy1", "csiphy1_clk_mux" },
 		.interrupt = { "csiphy1" }
 	},
@@ -158,7 +158,7 @@ static const struct resources csiphy_res_8x53[] = {
 		.clock_rate = { { 0 },
 				{ 0 },
 				{ 0 },
-				{ 100000000, 200000000, 266666667 } },
+				{ 200000000, 266666667 } },
 		.reg = { "csiphy2", "csiphy2_clk_mux" },
 		.interrupt = { "csiphy2" }
 	}

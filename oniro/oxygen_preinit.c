@@ -549,48 +549,69 @@ static void setup_usb_hdc_gadget(void)
     }
 }
 
-static void start_wcnss_remoteproc(void)
+static void start_remoteproc_by_name(const char *target_name, const char *fw_file, const char *label)
 {
-    char state[32];
-    const char *fw_path = "/sys/module/firmware_class/parameters/path";
-    const char *rp_state = "/sys/class/remoteproc/remoteproc0/state";
+    char path[128], name[64], state[32], msg[160];
 
-    (void)write_sys_str(fw_path, "/vendor/firmware");
-
-    /* Wait up to ~5s for /vendor/firmware/wcnss.mdt and remoteproc0 to appear */
-    int ready = 0;
     for (int i = 0; i < 20; i++) {
-        struct stat a, b;
-        if (stat("/vendor/firmware/wcnss.mdt", &a) == 0 && stat(rp_state, &b) == 0) {
-            ready = 1;
-            break;
-        }
-        usleep(250000);
-    }
-    if (!ready) {
-        klog("<4>[oxygen_wcnss] wcnss.mdt or remoteproc0 not ready\n");
-        return;
-    }
+        struct stat st_fw;
+        int fw_ok = (stat(fw_file, &st_fw) == 0);
+        if (fw_ok) {
+            for (int r = 0; r < 8; r++) {
+                snprintf(path, sizeof(path), "/sys/class/remoteproc/remoteproc%d/name", r);
+                int nfd = open(path, O_RDONLY | O_CLOEXEC);
+                if (nfd < 0)
+                    continue;
+                ssize_t n = read(nfd, name, sizeof(name) - 1);
+                close(nfd);
+                if (n <= 0)
+                    continue;
+                name[n] = '\0';
+                while (n > 0 && (name[n - 1] == '\n' || name[n - 1] == ' '))
+                    name[--n] = '\0';
+                if (strcmp(name, target_name) != 0)
+                    continue;
 
-    int fd = open(rp_state, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        ssize_t n = read(fd, state, sizeof(state) - 1);
-        close(fd);
-        if (n > 0) {
-            state[n] = '\0';
-            if (strncmp(state, "running", 7) == 0) {
-                klog("<5>[oxygen_wcnss] remoteproc0 already running\n");
+                snprintf(path, sizeof(path), "/sys/class/remoteproc/remoteproc%d/state", r);
+                int sfd = open(path, O_RDONLY | O_CLOEXEC);
+                if (sfd >= 0) {
+                    ssize_t sn = read(sfd, state, sizeof(state) - 1);
+                    close(sfd);
+                    if (sn > 0 && strncmp(state, "running", 7) == 0) {
+                        snprintf(msg, sizeof(msg), "<5>[oxygen_rproc] %s (%s) already running\n", label, target_name);
+                        klog(msg);
+                        return;
+                    }
+                }
+                if (write_sys_str(path, "start\n") == 0) {
+                    snprintf(msg, sizeof(msg), "<5>[oxygen_rproc] started %s (remoteproc%d %s)\n", label, r, target_name);
+                } else {
+                    snprintf(msg, sizeof(msg), "<4>[oxygen_rproc] start %s failed errno=%d\n", label, errno);
+                }
+                klog(msg);
                 return;
             }
         }
+        usleep(250000);
     }
+    snprintf(msg, sizeof(msg), "<4>[oxygen_rproc] %s (%s) or %s not ready\n", label, target_name, fw_file);
+    klog(msg);
+}
 
-    if (write_sys_str(rp_state, "start\n") == 0) {
-        klog("<5>[oxygen_wcnss] started remoteproc0 (Wi-Fi/BT)\n");
-    } else {
-        char msg[128];
-        snprintf(msg, sizeof(msg), "<4>[oxygen_wcnss] start remoteproc0 failed errno=%d\n", errno);
-        klog(msg);
+static void start_wcnss_remoteproc(void)
+{
+    (void)write_sys_str("/sys/module/firmware_class/parameters/path", "/vendor/firmware");
+
+    /* Start WCNSS (Wi-Fi/BT) and ADSP by name; Modem (4080000.remoteproc) auto-starts. */
+    start_remoteproc_by_name("a204000.remoteproc", "/vendor/firmware/wcnss.mdt", "WCNSS");
+    start_remoteproc_by_name("c200000.remoteproc", "/vendor/firmware/adsp.mdt", "ADSP");
+
+    /* Bind Venus HW video decoder now that /vendor/firmware/venus.mdt is accessible. */
+    struct stat st_v;
+    if (stat("/vendor/firmware/venus.mdt", &st_v) == 0 &&
+        stat("/sys/bus/platform/drivers/qcom-venus/1d00000.venus", &st_v) != 0) {
+        if (write_sys_str("/sys/bus/platform/drivers/qcom-venus/bind", "1d00000.venus") == 0)
+            klog("<5>[oxygen_venus] bound 1d00000.venus (/dev/video*)\n");
     }
 }
 
