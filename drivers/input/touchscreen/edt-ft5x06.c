@@ -147,6 +147,9 @@ struct edt_ft5x06_ts_data {
 	enum edt_ver version;
 	unsigned int crc_errors;
 	unsigned int header_errors;
+
+	bool oxygen_cap_keys;
+	unsigned int cap_key_slot[16];
 };
 
 struct edt_i2c_chip_data {
@@ -332,6 +335,31 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 			swap(x, y);
 
 		id = (buf[2] >> 4) & 0x0f;
+
+		if (tsdata->oxygen_cap_keys &&
+		    (y > tsdata->prop.max_y || tsdata->cap_key_slot[id])) {
+			if (type == TOUCH_EVENT_UP) {
+				if (tsdata->cap_key_slot[id]) {
+					input_report_key(tsdata->input,
+							 tsdata->cap_key_slot[id], 0);
+					tsdata->cap_key_slot[id] = 0;
+				}
+			} else if (!tsdata->cap_key_slot[id] &&
+				   y > tsdata->prop.max_y) {
+				unsigned int key;
+
+				if (x < 360)
+					key = KEY_MENU;
+				else if (x < 720)
+					key = KEY_HOMEPAGE;
+				else
+					key = KEY_BACK;
+
+				tsdata->cap_key_slot[id] = key;
+				input_report_key(tsdata->input, key, 1);
+			}
+			continue;
+		}
 
 		input_mt_slot(tsdata->input, id);
 		if (input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER,
@@ -1312,6 +1340,13 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 			     0, tsdata->num_y * 64 - 1, 0, 0);
 
 	touchscreen_parse_properties(input, true, &tsdata->prop);
+
+	tsdata->oxygen_cap_keys = of_machine_is_compatible("xiaomi,oxygen");
+	if (tsdata->oxygen_cap_keys) {
+		input_set_capability(input, EV_KEY, KEY_MENU);
+		input_set_capability(input, EV_KEY, KEY_HOMEPAGE);
+		input_set_capability(input, EV_KEY, KEY_BACK);
+	}
 
 	error = input_mt_init_slots(input, tsdata->max_support_points,
 				    INPUT_MT_DIRECT);

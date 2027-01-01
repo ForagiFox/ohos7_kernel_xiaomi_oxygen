@@ -18,10 +18,11 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [x] **Wi-Fi (`wcn36xx`):** built-in `QCOM_WCNSS_PIL`, `QRTR`, `QRTR_SMD`, `CFG80211`, `MAC80211`, `WCN36XX` + `wcnss.{mdt,b*}` from `modem` partition in `/vendor/firmware/`; auto-boots via `firmware_class.path=/vendor/firmware` + `start_wcnss_remoteproc()` in `oniro/oxygen_preinit.c`; verified auto-connect (`192.168.1.25`), `ping 1.1.1.1` (3/3, 0% loss), `ping example.com` (2/2, 0% loss)
 - [x] **Bluetooth (`btqcomsmd` / `hci0`):** kernel `hci0` + `rfkill0` auto-live; `oniro/libbt_vendor_oxygen.c` shim with H4 reassembly pump + async `BT_OP_INIT` callback (`100ms`) keeps `bluetooth_service` alive past the 5s `HciOnHDIInitedTimerTimeout` watchdog (Classic+BLE discovery verified)
 - [x] **Battery indicator (`qcom_fg`):** renamed `power_supply` from `qcom-battery` to `battery` and exposed `POWER_SUPPLY_PROP_PRESENT = 1` in `drivers/power/supply/qcom_fg.c`; verified live in OHOS `BatteryService` (`capacity: 99`, `voltage: 4323552`, `nowCurrent: 140837`, `temperature: 335`, `present: 1`, `technology: Li-ion`, `pluggedType: 2`)
+- [x] **Physical & capacitive keys (`edt-ft5x06.c`):** mapped `y > max_y` (`2000`) touches on `xiaomi,oxygen` to `KEY_MENU` (`x<360`), `KEY_HOMEPAGE` (`360<=x<720`), and `KEY_BACK` (`x>=720`) in `drivers/input/touchscreen/edt-ft5x06.c`; verified Home, Back, Power, and Volume Down working on hardware (Recents left key emits `KEY_MENU`, not bound to Overview by default in OHOS 7.0 SceneBoard)
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
-- [ ] **Physical & capacitive keys:** capacitive Recents/Home/Back (`ft5406` firmware), Volume Up/Down (`gpio-keys`/`pm8941_resin`), Power short press behavior
+- [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
 - [ ] **Audio (loudspeaker & earpiece):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers) (`audio/`)
 - [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** reference [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
