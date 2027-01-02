@@ -242,17 +242,33 @@ int main(int argc, char **argv)
 	uint32_t ox = (vinfo.xres - w) / 2;
 	uint32_t oy = (vinfo.yres - h) / 2;
 
+	/* Ensure msmdrmfb is active and visible on plane-0 during early boot */
+	vinfo.xoffset = 0;
+	vinfo.yoffset = 0;
+	vinfo.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+	ioctl(fb_fd, FBIOPUT_VSCREENINFO, &vinfo);
+	ioctl(fb_fd, FBIOBLANK, FB_BLANK_UNBLANK);
+
 	/* Clear screen to background color */
 	for (uint32_t y = 0; y < vinfo.yres; y++) {
 		uint32_t *row = fb + y * stride_px;
 		for (uint32_t x = 0; x < vinfo.xres; x++)
 			row[x] = bg;
 	}
+	ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
+
+	FILE *kmsg = fopen("/dev/kmsg", "w");
+	if (kmsg) {
+		fprintf(kmsg, "<6>[oxygen_bootanim] start %ux%u (%u frames @ %ufps) on %ux%u stride=%u\n",
+			w, h, valid_frames, fps, vinfo.xres, vinfo.yres, finfo.line_length);
+		fflush(kmsg);
+	}
 
 	uint64_t frame_ns = 1000000000ULL / fps;
 	uint64_t start_ns = now_ns();
 	uint64_t max_ns = 45ULL * 1000000000ULL;
 	uint32_t loop_idx = 0;
+	uint32_t shown = 0;
 
 	while (g_running) {
 		uint64_t t0 = now_ns();
@@ -260,8 +276,13 @@ int main(int argc, char **argv)
 			break;
 
 		decode_frame(fptrs[loop_idx], flens[loop_idx], fb, stride_px, ox, oy, w, h);
+		shown++;
 
-		if (!once && (loop_idx % 15 == 0) && boot_finished())
+		/* Pan/flush frame while booting before render_service takes over */
+		if (shown == 1 || (shown % 2 == 0))
+			ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
+
+		if (!once && (shown % 15 == 0) && boot_finished())
 			break;
 
 		loop_idx++;
@@ -275,6 +296,11 @@ int main(int argc, char **argv)
 		uint64_t elapsed = now_ns() - t0;
 		if (elapsed < frame_ns)
 			usleep((useconds_t)((frame_ns - elapsed) / 1000ULL));
+	}
+
+	if (kmsg) {
+		fprintf(kmsg, "<6>[oxygen_bootanim] exit after %u frames\n", shown);
+		fclose(kmsg);
 	}
 
 	munmap(fb, fb_sz);
