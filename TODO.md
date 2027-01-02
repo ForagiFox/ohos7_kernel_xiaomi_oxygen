@@ -52,13 +52,15 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - Auto-activates USIM provisioning session (`QMI_UIM_CHANGE_PROV_SESSION=0x0038`) and brings modem `ONLINE` (`QMI_DMS_SET_OP_MODE=0x002E`)
   - Auto-launched from `oniro/oxygen_preinit.c` (`start_qmi_at_bridge()`) after `4080000.remoteproc` starts
   - **Verified on real hardware:** `qmi_at_bridge --probe` reads real `IMEI`, `IMEISV`, `MEID`, `IMSI=510102890248438`, `ICCID=8962100828902484381`, `OPERATOR=Telkomsel`, `REG_STATE=1` (home), `RAT=8` (LTE), `RSSI_DBM=-54`, `TAC=0x179F`, `CELL_ID=0x0358CC18`; OHOS `SYS_UI` reports `hasSimCard0: true`, `RilVendor` parses `^SYSINFOEX`, `^HCSQ`, and `+COPS` (`Telkomsel` / `51010`) with `err = 0`, and `TelephonySubsystem` reports **`RadioInfo::ProcessGetImei get imei success slotId:0`**
-- [ ] **Modem live SMS/Call/Data testing:** SIM is registered on Telkomsel LTE; next steps are fixing OHOS `SimFile` `IMSI is null` notification timing, testing Voice/SMS, and switching `CONFIG_RMNET=y` + `CONFIG_QCOM_IPA=y` in `ohos7_oxygen.config` for `rmnet_ipa0` mobile data
+- [ ] **Modem live SMS/Call/Data testing:** SIM is registered on Telkomsel LTE and `CONFIG_RMNET=y` + `CONFIG_QCOM_IPA=y` are now built-in and flashed; next steps are fixing OHOS `SimFile` `IMSI is null` notification timing and testing Voice/SMS/Data
 - [x] **Camera kernel bring-up (`IMX386` rear 12MP, `S5K5E8` front 5MP, `DW9763` AF, `CAMSS`):**
   - Ported `drivers/media/i2c/imx386/` and `drivers/media/i2c/s5k5e8/` to Linux `6.6.12` (`init_cfg`, `v4l2_subdev_get_pad_*`, `pm_runtime_get_if_active`, `compat_link_freq_to_bitmap`) and enabled built-in `CAMSS`, `CCI`, `DW9768`, `IMX386`, `S5K5E8`
   - Added `pinctrl-names = "default";` to `&cci` so `gpio26/27/29/30/31/32` mux to `cam_mclk`/`cci_i2c` (fixed `-110` queue 0 timeout)
   - **Verified on real hardware:** `/dev/media0` (`Qualcomm Camera Subsystem`), `imx386 0-0010` (`v4l-subdev19`), `s5k5e8 0-002d` (`v4l-subdev18`), `dw9768 0-000c` (`v4l-subdev20`), `/dev/video0..video7` (`msm_vfe*`), and `/dev/video8..video9` (Venus) all live
 - [ ] **Camera optional / userspace:** add `leds-qcom-pmi8950-torch.c` (rear dual-tone LED torch) and OHOS `camera_host` / V4L2 media-controller pipeline integration
-- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, `libbt_vendor.z.so`, `/vendor/bin/hexagonrpcd`, and `oniro/audio-patches/` files in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
+- [x] **Repacked images (live snapshot):**
+  - `ohos7-oniro-lk2nd-boot-oxygen.img` (`20,355,072` bytes, SHA-256 `b4a113fbc137a3cb8944901e76c9faf11c0dfeb0a9ef3057c220521d82c59ddb`) with `CONFIG_RMNET=y` + `CONFIG_QCOM_IPA=y`, flashed & readback-verified to `/dev/block/mmcblk0p59`
+  - `vendor-oxygen.img.zst` (`71.0 MiB`, SHA-256 `c489ebc4f9128d391dbdb1c888a9483e14ee9424309c70493aa23bb384bd3624`) snapshotted from live `/dev/block/mmcblk0p64` containing all verified patches (`hexagonrpcd`, `rmtfs`, `qmi_at_bridge`, `libgallium_dri.so`, `libaudio_render_adapter.z.so`, `libbt_vendor.z.so`, `libdisplay_composer_vendor.z.so`, `alsa_paths.json`, `audio_policy_config.xml`, `display_manager_config.xml`, and `wcnss`/`venus`/`adsp`/`modem` firmware)
 
 ## Deferred (waiting on mainline drivers)
 - [ ] **Sensors:** deferred until mainline MSM8953 support is ready
