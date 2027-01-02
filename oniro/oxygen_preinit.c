@@ -598,6 +598,48 @@ static void start_remoteproc_by_name(const char *target_name, const char *fw_fil
     klog(msg);
 }
 
+static void start_hexagonrpcd(void)
+{
+    struct stat st;
+    int ready = 0;
+
+    if (stat("/vendor/bin/hexagonrpcd", &st) != 0)
+        return;
+
+    for (int i = 0; i < 40; i++) {
+        if (stat("/dev/fastrpc-adsp", &st) == 0) {
+            ready = 1;
+            break;
+        }
+        usleep(100000);
+    }
+    if (!ready) {
+        klog("<4>[oxygen_fastrpc] /dev/fastrpc-adsp not ready\n");
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int lfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        if (lfd >= 0) {
+            dup2(lfd, 1);
+            dup2(lfd, 2);
+            close(lfd);
+        }
+        char *const argv[] = {
+            "/vendor/bin/hexagonrpcd",
+            "-f", "/dev/fastrpc-adsp",
+            "-d", "adsp",
+            "-R", "/vendor/firmware",
+            NULL
+        };
+        execv(argv[0], argv);
+        _exit(127);
+    } else if (pid > 0) {
+        klog("<5>[oxygen_fastrpc] started hexagonrpcd for ADSP\n");
+    }
+}
+
 static void start_wcnss_remoteproc(void)
 {
     (void)write_sys_str("/sys/module/firmware_class/parameters/path", "/vendor/firmware");
@@ -605,6 +647,7 @@ static void start_wcnss_remoteproc(void)
     /* Start WCNSS (Wi-Fi/BT) and ADSP by name; Modem (4080000.remoteproc) auto-starts. */
     start_remoteproc_by_name("a204000.remoteproc", "/vendor/firmware/wcnss.mdt", "WCNSS");
     start_remoteproc_by_name("c200000.remoteproc", "/vendor/firmware/adsp.mdt", "ADSP");
+    start_hexagonrpcd();
 
     /* Bind Venus HW video decoder now that /vendor/firmware/venus.mdt is accessible. */
     struct stat st_v;
