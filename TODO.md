@@ -31,16 +31,19 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - Built-in `QCOM_APR`, `SND_SOC_APQ8016_SBC`, `SND_SOC_QDSP6`, `SND_SOC_QDSP6_Q6VOICE`, `SND_SOC_MSM8916_WCD_ANALOG/DIGITAL`, `SND_SOC_TAS2560`
   - Cross-compiled static `linux-msm/hexagonrpc` (`hexagonrpcd`) to `/vendor/bin/hexagonrpcd` and auto-launched it from `oniro/oxygen_preinit.c` as soon as `/dev/fastrpc-adsp` appears on ADSP boot
   - Updated live `/vendor/etc/hdfconfig/alsa_paths.json` Speaker routes from generic WCD (`PRI_MI2S_RX` / `SPK DAC Switch`) to TAS2560 (`QUIN_MI2S_RX` + `Speaker Amp*` / `Earpiece Amp*`)
-  - **Verified audible on real hardware:** `aplay -D hw:0,2 /data/local/tmp/test440.wav` plays clean 440 Hz tone from Mi Max 2 loudspeaker (even without `tas2560_aac.bin`)
+  - Updated `/vendor/etc/audio/audio_policy_config.xml` (`primary_output` → `48000 Hz`, `bufferSize="4096"`)
+  - Patched `/vendor/lib64/libaudio_render_adapter.z.so` (`PCM Playback Switch` → `Speaker Amp Switch`, `Master Playback Volume` → `RX1 Digital Volume`, `Master Playback Switch` → `Speaker Amp Switch`) to fix `RenderInitImpl` fd leak (`EBUSY`) and `RenderStartImpl` `-1` failure
+  - Reproducible patches & configs saved in `oniro/audio-patches/` (`patch_audio_render_adapter.py`, `alsa_paths.json`, `audio_policy_config.xml`, `README.md`)
+  - **Verified on real hardware:** `aplay -D hw:0,2 /data/local/tmp/test440.wav` and YouTube (*Bad Apple!!*) in Oniro Browser both play cleanly through the Mi Max 2 loudspeaker with working volume control (even without `tas2560_aac.bin`)
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
-- [ ] **Audio OHOS userspace polish:** verify system/app playback via `audio_host` (`hw:0,0` → `QUIN_MI2S_RX` + updated `alsa_paths.json`), test headphones/mic/earpiece-only call route, and optionally add `tas2560_aac.bin` tuning file
+- [ ] **Audio optional polish:** test headphones, mic, and earpiece-only call route; optionally add `tas2560_aac.bin` tuning file
 - [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** port `imx386.c`, `s5k5e8.c`, `leds-qcom-pmi8950-torch.c` + DTS from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
 - [ ] **Modem (SIM / calls / SMS / mobile data):** auto-start `4080000.remoteproc` + OHOS telephony/RIL integration
-- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, `libbt_vendor.z.so`, `/vendor/bin/hexagonrpcd`, and updated `alsa_paths.json` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
+- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, `libbt_vendor.z.so`, `/vendor/bin/hexagonrpcd`, and `oniro/audio-patches/` files in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
 
 ## Deferred (waiting on mainline drivers)
 - [ ] **Sensors:** deferred until mainline MSM8953 support is ready
