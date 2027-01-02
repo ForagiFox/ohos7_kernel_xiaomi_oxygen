@@ -38,7 +38,7 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
-- [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
+- [x] **Recents key binding (`cf126d9c8`, `6c637c9ad`):** mapped left capacitive button (`x < 360`) in `drivers/input/touchscreen/edt-ft5x06.c` to `KEY_LEFTMETA` + `KEY_TAB` (`Meta + Tab` / `2076 + 2049`); verified opening OHOS 7.0 SceneBoard **Recents / Overview** on real hardware
 - [x] **USB `hdc` reconnect bug & charging fix (`2a21b44bd`, `6ed48ffc7`):**
   - Wired `usbin-uv` and `usbin-ov` IRQs to `smbchg_handle_usb_source_detect()` and enabled USB charge path for `SDP` in `drivers/power/supply/qcom-smbchg.c`
   - Raised `constant-charge-current-max-microamp` from `1000000` to `2000000` (2 A) in `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts`
@@ -63,7 +63,7 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - **Verified on real hardware:** `/dev/media0` (`Qualcomm Camera Subsystem`), `imx386 0-0010` (`v4l-subdev19`), `s5k5e8 0-002d` (`v4l-subdev18`), `dw9768 0-000c` (`v4l-subdev20`), `/dev/video0..video7` (`msm_vfe*`), and `/dev/video8..video9` (Venus) all live
 - [ ] **Camera optional / userspace:** add `leds-qcom-pmi8950-torch.c` (rear dual-tone LED torch) and OHOS `camera_host` / V4L2 media-controller pipeline integration
 - [x] **Repacked images (live snapshot):**
-  - `ohos7-oniro-lk2nd-boot-oxygen.img` (`20,357,120` bytes, SHA-256 `e43ae916b2f0ad60e446772801f69e98729c668093ae54925bd0d8f5883d5855`) with `CONFIG_RMNET=y`, `CONFIG_QCOM_IPA=y`, `qcom-smbchg` `usbin-uv`/`usbin-ov` IRQ + SDP enable fix, and 2A max charge current; flashed & readback-verified to `/dev/block/mmcblk0p59`
+  - `ohos7-oniro-lk2nd-boot-oxygen.img` (`20,359,168` bytes, SHA-256 `c2d3ea06a39c84db762bdd96eca3b183573dafa5a1808ae5b50b3f555aab8158`) with `CONFIG_RMNET=y`, `CONFIG_QCOM_IPA=y`, `qcom-smbchg` `usbin-uv`/`usbin-ov` IRQ + SDP enable fix, 2A max charge current, and `edt-ft5x06` Recents `Meta+Tab` mapping; flashed & readback-verified to `/dev/block/mmcblk0p59`
   - `vendor-oxygen.img.zst` (`71.0 MiB`, SHA-256 `6e29a5145e422e7e3a018dc88bd2efbbf52d954c7e1010afa43622a30798ae2f`) snapshotted from live `/dev/block/mmcblk0p64` containing all verified patches (`hexagonrpcd`, `rmtfs`, `qmi_at_bridge`, `libgallium_dri.so`, `libaudio_render_adapter.z.so`, `libbt_vendor.z.so`, `libdisplay_composer_vendor.z.so`, `alsa_paths.json`, `audio_policy_config.xml`, `oxygen_audio_init.sh`, `oxygen_audio.cfg`, `oxygen_usb.cfg`, `display_manager_config.xml`, and `wcnss`/`venus`/`adsp`/`modem` firmware)
 
 ## Deferred (waiting on mainline drivers)
