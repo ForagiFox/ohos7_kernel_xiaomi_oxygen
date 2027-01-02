@@ -686,15 +686,38 @@ static void start_rmtfs(void)
     }
 }
 
+static void start_qmi_at_bridge(void)
+{
+    struct stat st;
+    if (stat("/vendor/bin/qmi_at_bridge", &st) != 0)
+        return;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int lfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        if (lfd >= 0) {
+            dup2(lfd, 1);
+            dup2(lfd, 2);
+            close(lfd);
+        }
+        char *const argv[] = { "/vendor/bin/qmi_at_bridge", NULL };
+        execv(argv[0], argv);
+        _exit(127);
+    } else if (pid > 0) {
+        klog("<5>[oxygen_qmi_at] started qmi_at_bridge -> /dev/ttyUSB0\n");
+    }
+}
+
 static void start_wcnss_remoteproc(void)
 {
     (void)write_sys_str("/sys/module/firmware_class/parameters/path", "/vendor/firmware");
 
-    /* Start WCNSS (Wi-Fi/BT), ADSP (Audio), rmtfs, and Modem by name. */
+    /* Start WCNSS (Wi-Fi/BT), ADSP (Audio), rmtfs, Modem, and QMI-AT bridge by name. */
     start_remoteproc_by_name("a204000.remoteproc", "/vendor/firmware/wcnss.mdt", "WCNSS");
     start_remoteproc_by_name("c200000.remoteproc", "/vendor/firmware/adsp.mdt", "ADSP");
     start_rmtfs();
     start_remoteproc_by_name("4080000.remoteproc", "/vendor/firmware/modem.mdt", "MODEM");
+    start_qmi_at_bridge();
     start_hexagonrpcd();
 
     /* Bind Venus HW video decoder now that /vendor/firmware/venus.mdt is accessible. */

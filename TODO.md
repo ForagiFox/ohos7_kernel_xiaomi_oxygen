@@ -46,7 +46,11 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - Cross-compiled static `linux-msm/rmtfs` (`-DANDROID` pure sysfs, no `libudev`) to `/vendor/bin/rmtfs`
   - Added `start_rmtfs()` (waiting for `/dev/qcom_rmtfs_mem1` and `/dev/block/by-name/{modemst1,modemst2,fsg,fsc}`) + `start_remoteproc_by_name("4080000.remoteproc", ...)` in `oniro/oxygen_preinit.c`
   - **Verified on boot:** `rmtfs` (PID 199) and `hexagonrpcd` (PID 202) auto-launch, all 4 EFS partitions open `(0:0)`, and **zero `dog.c:1526` watchdog crashes**
-- [ ] **Modem OHOS telephony/RIL:** investigate QRTR/QMI ↔ `riladapter_host` integration (currently retries AT interface)
+- [x] **Modem QMI-to-AT bridge (`oniro/qmi_at_bridge.c`):**
+  - Cross-compiled static zero-dep `qmi_at_bridge` talking raw QMI-over-QRTR (`DMS`, `UIM`, `NAS`) and serving a PTY at `/dev/ttyUSB0` for `libril_vendor.z.so`
+  - Auto-launched from `oniro/oxygen_preinit.c` (`start_qmi_at_bridge()`) after `4080000.remoteproc` starts
+  - **Verified on real hardware:** `qmi_at_bridge --probe` reads real IMEI/MFR/REV/SIM/RSSI directly from MSM8953 modem; OHOS `riladapter_host` opens `/dev/ttyUSB0` and `TelephonySubsystem` reports **`RadioInfo::ProcessGetImei get imei success slotId:0`**
+- [ ] **Modem optional polish:** add IMEISV (`AT+CGSN=2`), full SMS (`WMS`), calls (`Voice`), and mobile data (`WDS`/`rmnet`) support to `qmi_at_bridge.c`
 - [x] **Camera kernel bring-up (`IMX386` rear 12MP, `S5K5E8` front 5MP, `DW9763` AF, `CAMSS`):**
   - Ported `drivers/media/i2c/imx386/` and `drivers/media/i2c/s5k5e8/` to Linux `6.6.12` (`init_cfg`, `v4l2_subdev_get_pad_*`, `pm_runtime_get_if_active`, `compat_link_freq_to_bitmap`) and enabled built-in `CAMSS`, `CCI`, `DW9768`, `IMX386`, `S5K5E8`
   - Added `pinctrl-names = "default";` to `&cci` so `gpio26/27/29/30/31/32` mux to `cam_mclk`/`cci_i2c` (fixed `-110` queue 0 timeout)
