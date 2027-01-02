@@ -37,7 +37,10 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - **Verified on real hardware:** `aplay -D hw:0,2 /data/local/tmp/test440.wav` and YouTube (*Bad Apple!!*) in Oniro Browser both play cleanly through the Mi Max 2 loudspeaker with working volume control (even without `tas2560_aac.bin`)
 
 ## Next / Pending
-- [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
+- [x] **Real `s2idle` auto-sleep (`44cc82dcf`):**
+  - Enabled `"action": 1` in `/vendor/etc/power_config/power_suspend.json` (`oniro/oxygen-overlay/etc/power_config/power_suspend.json`) so `powermgr` enters `State: SLEEP` and invokes kernel `s2idle`
+  - Fixed `mdp5_pipe_release()` (`drivers/gpu/drm/msm/disp/mdp5/mdp5_pipe.c`) returning `-EINVAL` (`-22`) during `msm_pm_prepare()` — `failed_prepare` dropped to **`0`** and userspace freeze completed in `4ms`
+  - Note: while plugged into USB, `battery` and `qcom-smbchg-usb` wakeup sources (`wakeup_count=3`) trigger `-EBUSY` (`-16`); `pwrkey` and `resin` both have `wakeup=enabled`
 - [x] **Recents key binding (`cf126d9c8`, `6c637c9ad`):** mapped left capacitive button (`x < 360`) in `drivers/input/touchscreen/edt-ft5x06.c` to `KEY_LEFTMETA` + `KEY_TAB` (`Meta + Tab` / `2076 + 2049`); verified opening OHOS 7.0 SceneBoard **Recents / Overview** on real hardware
 - [x] **USB `hdc` reconnect bug & charging fix (`2a21b44bd`, `6ed48ffc7`):**
   - Wired `usbin-uv` and `usbin-ov` IRQs to `smbchg_handle_usb_source_detect()` and enabled USB charge path for `SDP` in `drivers/power/supply/qcom-smbchg.c`
