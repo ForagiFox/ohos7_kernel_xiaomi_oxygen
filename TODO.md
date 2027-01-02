@@ -60,7 +60,7 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [ ] **Camera optional / userspace:** add `leds-qcom-pmi8950-torch.c` (rear dual-tone LED torch) and OHOS `camera_host` / V4L2 media-controller pipeline integration
 - [x] **Repacked images (live snapshot):**
   - `ohos7-oniro-lk2nd-boot-oxygen.img` (`20,355,072` bytes, SHA-256 `b4a113fbc137a3cb8944901e76c9faf11c0dfeb0a9ef3057c220521d82c59ddb`) with `CONFIG_RMNET=y` + `CONFIG_QCOM_IPA=y`, flashed & readback-verified to `/dev/block/mmcblk0p59`
-  - `vendor-oxygen.img.zst` (`71.0 MiB`, SHA-256 `c489ebc4f9128d391dbdb1c888a9483e14ee9424309c70493aa23bb384bd3624`) snapshotted from live `/dev/block/mmcblk0p64` containing all verified patches (`hexagonrpcd`, `rmtfs`, `qmi_at_bridge`, `libgallium_dri.so`, `libaudio_render_adapter.z.so`, `libbt_vendor.z.so`, `libdisplay_composer_vendor.z.so`, `alsa_paths.json`, `audio_policy_config.xml`, `display_manager_config.xml`, and `wcnss`/`venus`/`adsp`/`modem` firmware)
+  - `vendor-oxygen.img.zst` (`71.0 MiB`, SHA-256 `f4942fe1f491230bcf1890a15c6ab7a84aeebe39d1f8a4a83221ed12f617ab69`) snapshotted from live `/dev/block/mmcblk0p64` containing all verified patches (`hexagonrpcd`, `rmtfs`, `qmi_at_bridge`, `libgallium_dri.so`, `libaudio_render_adapter.z.so`, `libbt_vendor.z.so`, `libdisplay_composer_vendor.z.so`, `alsa_paths.json`, `audio_policy_config.xml`, `oxygen_audio_init.sh`, `oxygen_audio.cfg`, `display_manager_config.xml`, and `wcnss`/`venus`/`adsp`/`modem` firmware)
 
 ## Deferred (waiting on mainline drivers)
 - [ ] **Sensors:** deferred until mainline MSM8953 support is ready
