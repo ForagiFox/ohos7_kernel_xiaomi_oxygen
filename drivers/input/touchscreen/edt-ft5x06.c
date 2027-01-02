@@ -340,8 +340,14 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 		    (y > tsdata->prop.max_y || tsdata->cap_key_slot[id])) {
 			if (type == TOUCH_EVENT_UP) {
 				if (tsdata->cap_key_slot[id]) {
-					input_report_key(tsdata->input,
-							 tsdata->cap_key_slot[id], 0);
+					if (tsdata->cap_key_slot[id] == KEY_LEFTMETA) {
+						input_report_key(tsdata->input, KEY_TAB, 0);
+						input_sync(tsdata->input);
+						input_report_key(tsdata->input, KEY_LEFTMETA, 0);
+					} else {
+						input_report_key(tsdata->input,
+								 tsdata->cap_key_slot[id], 0);
+					}
 					tsdata->cap_key_slot[id] = 0;
 				}
 			} else if (!tsdata->cap_key_slot[id] &&
@@ -349,14 +355,20 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 				unsigned int key;
 
 				if (x < 360)
-					key = KEY_MENU;
+					key = KEY_LEFTMETA;
 				else if (x < 720)
 					key = KEY_HOMEPAGE;
 				else
 					key = KEY_BACK;
 
 				tsdata->cap_key_slot[id] = key;
-				input_report_key(tsdata->input, key, 1);
+				if (key == KEY_LEFTMETA) {
+					input_report_key(tsdata->input, KEY_LEFTMETA, 1);
+					input_sync(tsdata->input);
+					input_report_key(tsdata->input, KEY_TAB, 1);
+				} else {
+					input_report_key(tsdata->input, key, 1);
+				}
 			}
 			continue;
 		}
