@@ -44,13 +44,17 @@
 #define QMI_DMS_GET_MODEL          0x0022
 #define QMI_DMS_GET_REV            0x0023
 #define QMI_DMS_GET_SERIAL_NUMBERS 0x0025
+#define QMI_DMS_GET_OP_MODE        0x002d
+#define QMI_DMS_SET_OP_MODE        0x002e
 
 /* NAS */
 #define QMI_NAS_GET_SIGNAL_STRENGTH 0x0020
 #define QMI_NAS_GET_SERVING_SYSTEM  0x0024
 
 /* UIM */
-#define QMI_UIM_GET_CARD_STATUS 0x002f
+#define QMI_UIM_READ_TRANSPARENT    0x0020
+#define QMI_UIM_GET_CARD_STATUS     0x002f
+#define QMI_UIM_CHANGE_PROV_SESSION 0x0038
 
 /* VOICE */
 #define QMI_VOICE_DIAL_CALL         0x0020
@@ -244,9 +248,18 @@ struct modem_info {
 	char mfr[64];
 	char model[64];
 	char rev[96];
+	char imsi[24];
+	char iccid[24];
 	int sim_present;
 	int rssi_dbm;
 	int reg_state;
+	uint8_t radio_if;
+	uint16_t tac;
+	uint32_t cell_id;
+	int creg_mode;
+	int cgreg_mode;
+	uint16_t mcc;
+	uint16_t mnc;
 	char operator_name[64];
 
 	/* Voice state */
@@ -311,6 +324,81 @@ static void refresh_dms(struct modem_info *mi)
 	query_str_tlv(QMI_SVC_DMS, QMI_DMS_GET_REV, mi->rev, sizeof(mi->rev));
 }
 
+static void gsm7_decode(const uint8_t *in, size_t in_len, char *out, size_t out_cap)
+{
+	size_t out_pos = 0;
+	unsigned int bit_pos = 0;
+	size_t total_bits = in_len * 8;
+	while (bit_pos + 7 <= total_bits && out_pos + 1 < out_cap) {
+		size_t byte_idx = bit_pos / 8;
+		unsigned int shift = bit_pos % 8;
+		uint16_t val = in[byte_idx] >> shift;
+		if (shift > 1 && byte_idx + 1 < in_len)
+			val |= ((uint16_t)in[byte_idx + 1] << (8 - shift));
+		uint8_t ch = val & 0x7f;
+		if (ch == 0x0d || ch == 0x00)
+			break;
+		out[out_pos++] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
+		bit_pos += 7;
+	}
+	out[out_pos] = '\0';
+}
+
+static void ensure_sim_and_online(struct modem_info *mi)
+{
+	uint8_t buf[1024], req[128];
+
+	/* 1. If SIM present but no primary GW app selected, activate USIM app via UIM 0x0038 */
+	int n = qmi_txn(QMI_SVC_UIM, QMI_UIM_GET_CARD_STATUS, g_txn++, NULL, 0, buf, sizeof(buf));
+	if (n >= 7 && qmi_result_ok(buf, n)) {
+		uint16_t len = 0;
+		const uint8_t *v = qmi_find_tlv(buf, n, 0x10, &len);
+		if (v && len >= 22) {
+			uint16_t gw_pri = get_le16(v);
+			uint8_t num_slots = v[8];
+			mi->sim_present = (num_slots > 0 && v[9] == 1) ? 1 : 0;
+			if (mi->sim_present && gw_pri == 0xffff) {
+				/* Slot 0 header: card_state(9), upin_state(10), upin_ret(11), upuk_ret(12), err(13), num_apps(14) */
+				uint8_t num_apps = v[14];
+				size_t off = 15;
+				for (uint8_t i = 0; i < num_apps && off + 7 <= len; i++) {
+					uint8_t app_type = v[off];
+					uint8_t aid_len = v[off + 6];
+					if (off + 7 + aid_len > len)
+						break;
+					if (app_type == 2 && aid_len > 0 && aid_len <= 32) { /* USIM */
+						uint8_t sc[2] = { 0x00, 0x01 }; /* PRIMARY_GW, activate */
+						uint8_t app[34];
+						app[0] = 0x01; /* slot 1 */
+						app[1] = aid_len;
+						memcpy(app + 2, v + off + 7, aid_len);
+						size_t roff = 0;
+						roff = tlv_append(req, roff, sizeof(req), 0x01, sc, 2);
+						roff = tlv_append(req, roff, sizeof(req), 0x10, app, (uint16_t)(2 + aid_len));
+						qmi_txn(QMI_SVC_UIM, QMI_UIM_CHANGE_PROV_SESSION, g_txn++,
+							req, (uint16_t)roff, buf, sizeof(buf));
+						break;
+					}
+					off += 7 + aid_len + 2;
+				}
+			}
+		}
+	}
+
+	/* 2. Bring modem ONLINE (mode 0x00) if in low-power/offline mode */
+	n = qmi_txn(QMI_SVC_DMS, QMI_DMS_GET_OP_MODE, g_txn++, NULL, 0, buf, sizeof(buf));
+	if (n >= 7 && qmi_result_ok(buf, n)) {
+		uint16_t len = 0;
+		const uint8_t *v = qmi_find_tlv(buf, n, 0x01, &len);
+		if (v && len >= 1 && v[0] != 0x00) {
+			uint8_t mode = 0x00;
+			size_t roff = tlv_append(req, 0, sizeof(req), 0x01, &mode, 1);
+			qmi_txn(QMI_SVC_DMS, QMI_DMS_SET_OP_MODE, g_txn++,
+				req, (uint16_t)roff, buf, sizeof(buf));
+		}
+	}
+}
+
 static void refresh_uim(struct modem_info *mi)
 {
 	uint8_t buf[1024];
@@ -322,6 +410,113 @@ static void refresh_uim(struct modem_info *mi)
 	if (v && len >= 10) {
 		uint8_t num_slots = v[8];
 		mi->sim_present = (num_slots > 0 && v[9] == 1) ? 1 : 0;
+	}
+}
+
+static int uim_read_transparent(uint16_t fid, const uint8_t *path, uint8_t path_len,
+				uint16_t offset, uint16_t req_len,
+				uint8_t *data_out, uint16_t *data_len,
+				uint8_t *sw1, uint8_t *sw2)
+{
+	uint8_t req[64], resp[512];
+	uint8_t sess[2] = { 0x00, 0x00 }; /* PRIMARY_GW */
+	uint8_t fbuf[32];
+	if (3 + path_len > sizeof(fbuf))
+		return -EINVAL;
+	put_le16(fbuf, fid);
+	fbuf[2] = path_len;
+	if (path_len > 0 && path)
+		memcpy(fbuf + 3, path, path_len);
+	uint8_t rd[4];
+	put_le16(rd, offset);
+	put_le16(rd + 2, req_len);
+
+	size_t off = 0;
+	off = tlv_append(req, off, sizeof(req), 0x01, sess, 2);
+	off = tlv_append(req, off, sizeof(req), 0x02, fbuf, (uint16_t)(3 + path_len));
+	off = tlv_append(req, off, sizeof(req), 0x03, rd, 4);
+
+	int n = qmi_txn(QMI_SVC_UIM, QMI_UIM_READ_TRANSPARENT, g_txn++,
+			req, (uint16_t)off, resp, sizeof(resp));
+	if (n < 7)
+		return -EIO;
+
+	uint16_t len = 0;
+	const uint8_t *cr = qmi_find_tlv(resp, n, 0x10, &len);
+	if (cr && len >= 2) {
+		*sw1 = cr[0];
+		*sw2 = cr[1];
+	} else {
+		*sw1 = 0x6f;
+		*sw2 = 0x00;
+	}
+
+	if (!qmi_result_ok(resp, n))
+		return -EIO;
+
+	const uint8_t *rv = qmi_find_tlv(resp, n, 0x11, &len);
+	if (!rv || len < 2)
+		return -EIO;
+	uint16_t rlen = get_le16(rv);
+	if (2 + rlen > len)
+		rlen = len - 2;
+	if (rlen > *data_len)
+		rlen = *data_len;
+	if (rlen > 0)
+		memcpy(data_out, rv + 2, rlen);
+	*data_len = rlen;
+	return 0;
+}
+
+static void refresh_imsi_iccid(struct modem_info *mi)
+{
+	uint8_t buf[64], sw1 = 0, sw2 = 0;
+	uint16_t dlen;
+
+	if (!mi->sim_present)
+		return;
+
+	/* EF_IMSI (0x6F07) under 3F00 7FFF */
+	uint8_t p_usim[] = { 0x00, 0x3f, 0xff, 0x7f };
+	dlen = sizeof(buf);
+	if (uim_read_transparent(0x6F07, p_usim, sizeof(p_usim), 0, 0,
+				 buf, &dlen, &sw1, &sw2) == 0 && dlen >= 2) {
+		uint8_t nbytes = buf[0];
+		if (nbytes > dlen - 1)
+			nbytes = dlen - 1;
+		size_t pos = 0;
+		for (uint8_t i = 1; i <= nbytes && pos + 2 < sizeof(mi->imsi); i++) {
+			uint8_t lo = buf[i] & 0x0f;
+			uint8_t hi = (buf[i] >> 4) & 0x0f;
+			if (i == 1) {
+				/* byte 1 low nibble is length/parity indicator */
+				if (hi <= 9)
+					mi->imsi[pos++] = (char)('0' + hi);
+			} else {
+				if (lo <= 9)
+					mi->imsi[pos++] = (char)('0' + lo);
+				if (hi <= 9 && pos + 1 < sizeof(mi->imsi))
+					mi->imsi[pos++] = (char)('0' + hi);
+			}
+		}
+		mi->imsi[pos] = '\0';
+	}
+
+	/* EF_ICCID (0x2FE2) under 3F00 */
+	uint8_t p_mf[] = { 0x00, 0x3f };
+	dlen = sizeof(buf);
+	if (uim_read_transparent(0x2FE2, p_mf, sizeof(p_mf), 0, 0,
+				 buf, &dlen, &sw1, &sw2) == 0 && dlen >= 1) {
+		size_t pos = 0;
+		for (uint16_t i = 0; i < dlen && pos + 2 < sizeof(mi->iccid); i++) {
+			uint8_t lo = buf[i] & 0x0f;
+			uint8_t hi = (buf[i] >> 4) & 0x0f;
+			if (lo <= 9)
+				mi->iccid[pos++] = (char)('0' + lo);
+			if (hi <= 9 && pos + 1 < sizeof(mi->iccid))
+				mi->iccid[pos++] = (char)('0' + hi);
+		}
+		mi->iccid[pos] = '\0';
 	}
 }
 
@@ -340,17 +535,30 @@ static void refresh_nas(struct modem_info *mi)
 	if (n >= 7 && qmi_result_ok(buf, n)) {
 		uint16_t len = 0;
 		const uint8_t *v = qmi_find_tlv(buf, n, 0x01, &len);
-		if (v && len >= 1)
+		if (v && len >= 1) {
 			mi->reg_state = v[0];
+			if (len >= 6 && v[4] > 0)
+				mi->radio_if = v[5];
+		}
 		v = qmi_find_tlv(buf, n, 0x12, &len);
 		if (v && len >= 5) {
+			uint16_t mcc = get_le16(v);
+			uint16_t mnc = get_le16(v + 2);
 			uint8_t dlen = v[4];
+			mi->mcc = mcc;
+			mi->mnc = mnc;
 			if (5 + dlen <= len && dlen > 0) {
-				size_t c = dlen < sizeof(mi->operator_name) - 1 ? dlen : sizeof(mi->operator_name) - 1;
-				memcpy(mi->operator_name, v + 5, c);
-				mi->operator_name[c] = '\0';
+				gsm7_decode(v + 5, dlen, mi->operator_name, sizeof(mi->operator_name));
+			} else if (mcc && mi->reg_state == 1) {
+				snprintf(mi->operator_name, sizeof(mi->operator_name), "%u%02u", mcc, mnc);
 			}
 		}
+		v = qmi_find_tlv(buf, n, 0x1d, &len); /* 3GPP Cell ID */
+		if (v && len >= 4)
+			mi->cell_id = get_le32(v);
+		v = qmi_find_tlv(buf, n, 0x24, &len); /* LTE TAC */
+		if (v && len >= 2)
+			mi->tac = get_le16(v);
 	}
 }
 
@@ -491,7 +699,7 @@ static void write_all(int fd, const char *s)
 
 static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 {
-	char out[512];
+	char out[640];
 
 	while (*cmd == ' ' || *cmd == '\t')
 		cmd++;
@@ -526,10 +734,10 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		if (!mi->meid[0])
 			refresh_dms(mi);
 		if (mi->meid[0]) {
-			snprintf(out, sizeof(out), "\r\n+MEID: %s\r\n\r\nOK\r\n", mi->meid);
+			snprintf(out, sizeof(out), "\r\n%s\r\n\r\nOK\r\n", mi->meid);
 			write_all(pty_fd, out);
 		} else if (mi->imei[0]) {
-			snprintf(out, sizeof(out), "\r\n+MEID: %s\r\n\r\nOK\r\n", mi->imei);
+			snprintf(out, sizeof(out), "\r\n%s\r\n\r\nOK\r\n", mi->imei);
 			write_all(pty_fd, out);
 		} else {
 			write_all(pty_fd, "\r\nERROR\r\n");
@@ -571,12 +779,152 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 			write_all(pty_fd, "\r\n+CME ERROR: 10\r\n");
 		return;
 	}
+	if (strcasecmp(cmd, "AT+CIMI") == 0) {
+		if (!mi->imsi[0]) {
+			refresh_uim(mi);
+			refresh_imsi_iccid(mi);
+		}
+		if (mi->imsi[0]) {
+			snprintf(out, sizeof(out), "\r\n%s\r\n\r\nOK\r\n", mi->imsi);
+			write_all(pty_fd, out);
+		} else {
+			write_all(pty_fd, "\r\n+CME ERROR: 10\r\n");
+		}
+		return;
+	}
+	if (strncasecmp(cmd, "AT+CRSM=", 8) == 0) {
+		int rcmd = 0, fid = 0, p1 = 0, p2 = 0, p3 = 0;
+		char data_hex[256] = {0}, path_hex[64] = {0};
+		const char *s = cmd + 8;
+		int fields[5] = {0};
+		int fi = 0;
+		while (fi < 5 && *s) {
+			fields[fi++] = atoi(s);
+			const char *c = strchr(s, ',');
+			if (!c) { s = NULL; break; }
+			s = c + 1;
+		}
+		if (fi < 5) {
+			write_all(pty_fd, "\r\nERROR\r\n");
+			return;
+		}
+		rcmd = fields[0]; fid = fields[1]; p1 = fields[2]; p2 = fields[3]; p3 = fields[4];
+		if (s && *s == '"') {
+			s++;
+			const char *e = strchr(s, '"');
+			if (e) {
+				size_t l = (size_t)(e - s);
+				if (l >= sizeof(data_hex)) l = sizeof(data_hex) - 1;
+				memcpy(data_hex, s, l);
+				data_hex[l] = '\0';
+				s = e + 1;
+				if (*s == ',') s++;
+			}
+		}
+		if (s && *s == '"') {
+			s++;
+			const char *e = strchr(s, '"');
+			if (e) {
+				size_t l = (size_t)(e - s);
+				if (l >= sizeof(path_hex)) l = sizeof(path_hex) - 1;
+				memcpy(path_hex, s, l);
+				path_hex[l] = '\0';
+			}
+		}
+
+		uint8_t path[16];
+		uint8_t plen = 0;
+		size_t phlen = strlen(path_hex);
+		for (size_t i = 0; i + 3 < phlen && plen + 2 <= sizeof(path); i += 4) {
+			int a = hex_nibble(path_hex[i]);
+			int b = hex_nibble(path_hex[i + 1]);
+			int c = hex_nibble(path_hex[i + 2]);
+			int d = hex_nibble(path_hex[i + 3]);
+			if (a < 0 || b < 0 || c < 0 || d < 0)
+				break;
+			/* QMI UIM path uses little-endian 16-bit IDs */
+			path[plen++] = (uint8_t)((c << 4) | d);
+			path[plen++] = (uint8_t)((a << 4) | b);
+		}
+		if (plen == 0) {
+			if (fid == 0x2FE2 || fid == 0x2F00) {
+				path[0] = 0x00; path[1] = 0x3f; plen = 2;
+			} else {
+				path[0] = 0x00; path[1] = 0x3f;
+				path[2] = 0xff; path[3] = 0x7f; plen = 4;
+			}
+		}
+
+		if (rcmd == 176) { /* READ BINARY */
+			uint8_t rbuf[256], sw1 = 0, sw2 = 0;
+			uint16_t rlen = sizeof(rbuf);
+			uint16_t off = (uint16_t)((p1 << 8) | p2);
+			if (uim_read_transparent((uint16_t)fid, path, plen, off,
+						 (uint16_t)(p3 > 0 ? p3 : 0),
+						 rbuf, &rlen, &sw1, &sw2) == 0) {
+				char hex[520];
+				size_t hp = 0;
+				for (uint16_t i = 0; i < rlen && hp + 2 < sizeof(hex); i++)
+					hp += (size_t)snprintf(hex + hp, sizeof(hex) - hp, "%02X", rbuf[i]);
+				hex[hp] = '\0';
+				snprintf(out, sizeof(out), "\r\n+CRSM: %u,%u,\"%s\"\r\n\r\nOK\r\n", sw1, sw2, hex);
+				write_all(pty_fd, out);
+				return;
+			}
+			snprintf(out, sizeof(out), "\r\n+CRSM: %u,%u,\"\"\r\n\r\nOK\r\n",
+				 sw1 ? sw1 : 0x6a, sw2 ? sw2 : 0x82);
+			write_all(pty_fd, out);
+			return;
+		}
+		if (rcmd == 192) { /* GET RESPONSE */
+			uint8_t rbuf[256], sw1 = 0, sw2 = 0;
+			uint16_t rlen = sizeof(rbuf);
+			if (uim_read_transparent((uint16_t)fid, path, plen, 0, 0,
+						 rbuf, &rlen, &sw1, &sw2) == 0 && rlen > 0) {
+				/* GSM TS 11.11 15-byte transparent EF header */
+				uint8_t hdr[15] = {
+					0x00, 0x00,
+					(uint8_t)(rlen >> 8), (uint8_t)(rlen & 0xff),
+					(uint8_t)((fid >> 8) & 0xff), (uint8_t)(fid & 0xff),
+					0x04, 0x00, 0x11, 0x00, 0x00, 0x01, 0x02,
+					0x00, 0x00
+				};
+				char hex[40];
+				for (int i = 0; i < 15; i++)
+					snprintf(hex + i * 2, 3, "%02X", hdr[i]);
+				snprintf(out, sizeof(out), "\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n", hex);
+				write_all(pty_fd, out);
+				return;
+			}
+			snprintf(out, sizeof(out), "\r\n+CRSM: %u,%u,\"\"\r\n\r\nOK\r\n",
+				 sw1 ? sw1 : 0x6a, sw2 ? sw2 : 0x82);
+			write_all(pty_fd, out);
+			return;
+		}
+		write_all(pty_fd, "\r\nERROR\r\n");
+		return;
+	}
 
 	/* Signal & Registration */
+	if (strncasecmp(cmd, "AT+CREG=", 8) == 0) {
+		mi->creg_mode = atoi(cmd + 8);
+		write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
+	if (strncasecmp(cmd, "AT+CGREG=", 9) == 0) {
+		mi->cgreg_mode = atoi(cmd + 9);
+		write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
+	if (strncasecmp(cmd, "AT+CEREG=", 9) == 0) {
+		mi->cgreg_mode = atoi(cmd + 9);
+		write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
 	if (strcasecmp(cmd, "AT+CSQ") == 0) {
 		refresh_nas(mi);
 		int rssi_asu = 99;
-		if (mi->rssi_dbm < -50 && mi->rssi_dbm >= -113) {
+		if (mi->rssi_dbm < -40 && mi->rssi_dbm >= -113) {
 			rssi_asu = (mi->rssi_dbm + 113) / 2;
 			if (rssi_asu < 0) rssi_asu = 0;
 			if (rssi_asu > 31) rssi_asu = 31;
@@ -587,40 +935,73 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 	}
 	if (strcasecmp(cmd, "AT^HCSQ?") == 0) {
 		refresh_nas(mi);
-		if (mi->reg_state == 1)
-			snprintf(out, sizeof(out), "\r\n^HCSQ:\"LTE\",50,30,100,20\r\n\r\nOK\r\n");
-		else
+		if (mi->reg_state == 1) {
+			int rssi = mi->rssi_dbm + 120;
+			if (rssi < 0) rssi = 0;
+			if (rssi > 96) rssi = 96;
+			snprintf(out, sizeof(out), "\r\n^HCSQ:\"LTE\",%d,60,120,25\r\n\r\nOK\r\n", rssi);
+		} else {
 			snprintf(out, sizeof(out), "\r\n^HCSQ:\"NOSERVICE\"\r\n\r\nOK\r\n");
+		}
 		write_all(pty_fd, out);
 		return;
 	}
-	if (strcasecmp(cmd, "AT+CREG?") == 0) {
+	if (strcasecmp(cmd, "AT+CREG?") == 0 || strcasecmp(cmd, "AT+CGREG?") == 0 ||
+	    strcasecmp(cmd, "AT+CEREG?") == 0) {
+		const char *tag = strcasecmp(cmd, "AT+CREG?") == 0 ? "+CREG" :
+				  (strcasecmp(cmd, "AT+CGREG?") == 0 ? "+CGREG" : "+CEREG");
+		int mode = strcasecmp(cmd, "AT+CREG?") == 0 ? mi->creg_mode : mi->cgreg_mode;
+		if (mode == 0)
+			mode = 2;
 		refresh_nas(mi);
-		snprintf(out, sizeof(out), "\r\n+CREG: 0,%d\r\n\r\nOK\r\n",
-			 mi->reg_state == 1 ? 1 : 0);
+		int act = (mi->radio_if == 8) ? 7 : (mi->radio_if == 5 ? 2 : 0);
+		if (mi->reg_state == 1)
+			snprintf(out, sizeof(out), "\r\n%s: %d,1,\"%04X\",\"%08X\",%d\r\n\r\nOK\r\n",
+				 tag, mode, mi->tac, mi->cell_id, act);
+		else
+			snprintf(out, sizeof(out), "\r\n%s: %d,0\r\n\r\nOK\r\n", tag, mode);
 		write_all(pty_fd, out);
 		return;
 	}
-	if (strcasecmp(cmd, "AT+CGREG?") == 0) {
+	if (strcasecmp(cmd, "AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?") == 0) {
 		refresh_nas(mi);
-		snprintf(out, sizeof(out), "\r\n+CGREG: 0,%d\r\n\r\nOK\r\n",
-			 mi->reg_state == 1 ? 1 : 0);
-		write_all(pty_fd, out);
-		return;
-	}
-	if (strcasecmp(cmd, "AT+CEREG?") == 0) {
-		refresh_nas(mi);
-		snprintf(out, sizeof(out), "\r\n+CEREG: 0,%d\r\n\r\nOK\r\n",
-			 mi->reg_state == 1 ? 1 : 0);
+		int act = (mi->radio_if == 8) ? 7 : (mi->radio_if == 5 ? 2 : 0);
+		if (mi->reg_state == 1) {
+			const char *name = mi->operator_name[0] ? mi->operator_name : "UNKNOWN";
+			snprintf(out, sizeof(out),
+				 "\r\n+COPS: 0,0,\"%s\",%d\r\n"
+				 "+COPS: 0,1,\"%s\",%d\r\n"
+				 "+COPS: 0,2,\"%u%02u\",%d\r\n\r\nOK\r\n",
+				 name, act, name, act, mi->mcc, mi->mnc, act);
+		} else {
+			snprintf(out, sizeof(out), "\r\n+COPS: 0\r\n\r\nOK\r\n");
+		}
 		write_all(pty_fd, out);
 		return;
 	}
 	if (strcasecmp(cmd, "AT+COPS?") == 0) {
 		refresh_nas(mi);
+		int act = (mi->radio_if == 8) ? 7 : (mi->radio_if == 5 ? 2 : 0);
 		if (mi->reg_state == 1 && mi->operator_name[0])
-			snprintf(out, sizeof(out), "\r\n+COPS: 0,0,\"%s\",7\r\n\r\nOK\r\n", mi->operator_name);
+			snprintf(out, sizeof(out), "\r\n+COPS: 0,0,\"%s\",%d\r\n\r\nOK\r\n", mi->operator_name, act);
 		else
 			snprintf(out, sizeof(out), "\r\n+COPS: 0\r\n\r\nOK\r\n");
+		write_all(pty_fd, out);
+		return;
+	}
+	if (strcasecmp(cmd, "AT^SYSINFOEX") == 0) {
+		refresh_nas(mi);
+		int sim_ok = mi->sim_present ? 1 : 0;
+		if (mi->reg_state == 1) {
+			if (mi->radio_if == 8)
+				snprintf(out, sizeof(out), "\r\n^SYSINFOEX: 2,3,0,%d,0,6,\"LTE\",101,\"LTE\"\r\n\r\nOK\r\n", sim_ok);
+			else if (mi->radio_if == 5)
+				snprintf(out, sizeof(out), "\r\n^SYSINFOEX: 2,3,0,%d,0,3,\"WCDMA\",41,\"WCDMA\"\r\n\r\nOK\r\n", sim_ok);
+			else
+				snprintf(out, sizeof(out), "\r\n^SYSINFOEX: 2,3,0,%d,0,2,\"GSM\",1,\"GSM\"\r\n\r\nOK\r\n", sim_ok);
+		} else {
+			snprintf(out, sizeof(out), "\r\n^SYSINFOEX: 0,0,0,%d,0,0,\"NO SRV\",0,\"NO SRV\"\r\n\r\nOK\r\n", sim_ok);
+		}
 		write_all(pty_fd, out);
 		return;
 	}
@@ -804,7 +1185,9 @@ int main(int argc, char **argv)
 			break;
 		usleep(500000);
 	}
+	ensure_sim_and_online(&mi);
 	refresh_uim(&mi);
+	refresh_imsi_iccid(&mi);
 	refresh_nas(&mi);
 
 	if (argc > 1 && strcmp(argv[1], "--probe") == 0) {
@@ -815,8 +1198,13 @@ int main(int argc, char **argv)
 		printf("MODEL=%s\n", mi.model);
 		printf("REV=%s\n", mi.rev);
 		printf("SIM_PRESENT=%d\n", mi.sim_present);
+		printf("IMSI=%s\n", mi.imsi);
+		printf("ICCID=%s\n", mi.iccid);
 		printf("RSSI_DBM=%d\n", mi.rssi_dbm);
 		printf("REG_STATE=%d\n", mi.reg_state);
+		printf("RAT=%u\n", mi.radio_if);
+		printf("TAC=0x%04X\n", mi.tac);
+		printf("CELL_ID=0x%08X\n", mi.cell_id);
 		printf("OPERATOR=%s\n", mi.operator_name);
 		return mi.imei[0] ? 0 : 1;
 	}
