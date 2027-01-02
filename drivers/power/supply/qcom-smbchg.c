@@ -944,28 +944,26 @@ static irqreturn_t smbchg_handle_usb_source_detect(int irq, void *data)
 	int ret;
 
 	usb_present = smbchg_usb_is_present(chip);
-	dev_dbg(chip->dev, "USB %spresent\n", usb_present ? "" : "not ");
-
 	usb_type = smbchg_usb_get_type(chip);
+	dev_info(chip->dev, "USB %spresent (type=%d)\n",
+		 usb_present ? "" : "not ", usb_type);
 
-	/*
-	 * Prepare for running AICL to find a suitable input current
-	 * limit if connected to a DCP or a CDP
-	 */
-	if (usb_present && (usb_type == POWER_SUPPLY_USB_TYPE_DCP ||
-			    usb_type == POWER_SUPPLY_USB_TYPE_CDP)) {
+	if (usb_present) {
 		/*
-		 * Enable AICL to find a suitable current limit for the
-		 * newly plugged into port.
+		 * Prepare for running AICL to find a suitable input current
+		 * limit if connected to a DCP or a CDP.
 		 */
-		ret = smbchg_usb_aicl_enable(chip);
-		if (ret) {
-			dev_err(chip->dev, "Failed to enable AICL: %pe\n",
-				ERR_PTR(ret));
-			return IRQ_NONE;
+		if (usb_type == POWER_SUPPLY_USB_TYPE_DCP ||
+		    usb_type == POWER_SUPPLY_USB_TYPE_CDP) {
+			ret = smbchg_usb_aicl_enable(chip);
+			if (ret) {
+				dev_err(chip->dev, "Failed to enable AICL: %pe\n",
+					ERR_PTR(ret));
+				return IRQ_NONE;
+			}
 		}
 
-		/* Enable USB charge path to make AICL run and start charging */
+		/* Ensure USB charge path is enabled on every plug/replug event */
 		ret = smbchg_usb_enable(chip, true);
 		if (ret) {
 			dev_err(chip->dev,
@@ -1100,8 +1098,8 @@ const struct smbchg_irq smbchg_irqs[] = {
 	{ "batt-low", NULL },
 	{ "batt-missing", smbchg_handle_batt_presence },
 	{ "batt-term-missing", NULL },
-	{ "usbin-uv", NULL },
-	{ "usbin-ov", NULL },
+	{ "usbin-uv", smbchg_handle_usb_source_detect },
+	{ "usbin-ov", smbchg_handle_usb_source_detect },
 	{ "usbin-src-det", smbchg_handle_usb_source_detect },
 	{ "usbid-change", smbchg_handle_usbid_change },
 	{ "otg-fail", smbchg_handle_otg_fail },
