@@ -1343,7 +1343,8 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 
 	tsdata->oxygen_cap_keys = of_machine_is_compatible("xiaomi,oxygen");
 	if (tsdata->oxygen_cap_keys) {
-		input_set_capability(input, EV_KEY, KEY_MENU);
+		input_set_capability(input, EV_KEY, KEY_LEFTMETA);
+		input_set_capability(input, EV_KEY, KEY_TAB);
 		input_set_capability(input, EV_KEY, KEY_HOMEPAGE);
 		input_set_capability(input, EV_KEY, KEY_BACK);
 	}
