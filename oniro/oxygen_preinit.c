@@ -644,9 +644,10 @@ static void start_wcnss_remoteproc(void)
 {
     (void)write_sys_str("/sys/module/firmware_class/parameters/path", "/vendor/firmware");
 
-    /* Start WCNSS (Wi-Fi/BT) and ADSP by name; Modem (4080000.remoteproc) auto-starts. */
+    /* Start WCNSS (Wi-Fi/BT), ADSP (Audio), and Modem by name. */
     start_remoteproc_by_name("a204000.remoteproc", "/vendor/firmware/wcnss.mdt", "WCNSS");
     start_remoteproc_by_name("c200000.remoteproc", "/vendor/firmware/adsp.mdt", "ADSP");
+    start_remoteproc_by_name("4080000.remoteproc", "/vendor/firmware/modem.mdt", "MODEM");
     start_hexagonrpcd();
 
     /* Bind Venus HW video decoder now that /vendor/firmware/venus.mdt is accessible. */

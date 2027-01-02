@@ -195,6 +195,16 @@ config VIDEO_IMX355
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx355.
 
+config VIDEO_IMX386
+	tristate "Sony IMX386 sensor support"
+	depends on I2C && VIDEO_DEV
+	select V4L2_CCI_I2C
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX386
+	  camera sensor (Xiaomi Mi Max 2 rear camera).
+
 config VIDEO_IMX412
 	tristate "Sony IMX412 sensor support"
 	depends on OF_GPIO
@@ -617,6 +627,16 @@ config VIDEO_S5K2XX
 	help
 	  This is a V4L2 sensor driver for Samsung S5K2-family raw
 	  camera sensors.
+
+config VIDEO_S5K5E8
+	tristate "Samsung S5K5E8 sensor support"
+	depends on I2C && VIDEO_DEV
+	select V4L2_CCI_I2C
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  This is a Video4Linux2 sensor driver for the Samsung S5K5E8
+	  camera sensor (Xiaomi Mi Max 2 front camera).
 
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"

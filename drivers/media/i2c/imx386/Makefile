@@ -1,0 +1,1 @@
+obj-$(CONFIG_VIDEO_IMX386) += imx386.o

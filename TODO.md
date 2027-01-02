@@ -41,8 +41,12 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
 - [ ] **Audio optional polish:** test headphones, mic, and earpiece-only call route; optionally add `tas2560_aac.bin` tuning file
-- [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** port `imx386.c`, `s5k5e8.c`, `leds-qcom-pmi8950-torch.c` + DTS from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
-- [ ] **Modem (SIM / calls / SMS / mobile data):** auto-start `4080000.remoteproc` + OHOS telephony/RIL integration
+- [x] **Modem remoteproc auto-start:** added `4080000.remoteproc` to `oniro/oxygen_preinit.c`; verified all 3 remoteprocs (`4080000.remoteproc`, `c200000.remoteproc`, `a204000.remoteproc`) are `running` on boot (initial watchdog crash #1 auto-recovers cleanly)
+- [ ] **Modem OHOS telephony/RIL:** investigate QRTR/QMI ↔ `riladapter_host` integration (currently retries AT interface)
+- [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):**
+  - Ported `drivers/media/i2c/imx386/` and `drivers/media/i2c/s5k5e8/` to Linux `6.6.12` (`init_cfg`, `v4l2_subdev_get_pad_*`, `pm_runtime_get_if_active`, `compat_link_freq_to_bitmap`) and enabled built-in `CAMSS`, `CCI`, `DW9768`, `IMX386`, `S5K5E8`
+  - Verified `camss` (`video0..video7` + Venus `video8/video9`) and `dw9768` (`0-000c`) probe cleanly on boot
+  - **Next:** fix `i2c-qcom-cci 1b0c000.cci: master 0 queue 0 timeout (-110)` when `imx386` (`0-0010`) and `s5k5e8` (`0-002d`) read chip ID, then add `leds-qcom-pmi8950-torch.c`
 - [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, `libbt_vendor.z.so`, `/vendor/bin/hexagonrpcd`, and `oniro/audio-patches/` files in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
 
 ## Deferred (waiting on mainline drivers)
