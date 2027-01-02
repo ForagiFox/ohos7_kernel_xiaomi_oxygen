@@ -39,7 +39,11 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
-- [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
+- [x] **USB `hdc` reconnect bug & charging fix (`2a21b44bd`, `6ed48ffc7`):**
+  - Wired `usbin-uv` and `usbin-ov` IRQs to `smbchg_handle_usb_source_detect()` and enabled USB charge path for `SDP` in `drivers/power/supply/qcom-smbchg.c`
+  - Raised `constant-charge-current-max-microamp` from `1000000` to `2000000` (2 A) in `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts`
+  - Added `oniro/oxygen-overlay/etc/init/oxygen_usb.cfg` (`/vendor/etc/init/oxygen_usb.cfg`) setting `sys.usb.controller=7000000.usb` and `sys.usb.configfs=1` at `init` so `init.usb.configfs.cfg` rebinds `/config/usb_gadget/g1/UDC` on replug
+  - **Verified on real hardware:** charging indicator and `hdc` (`12d1:5000`) both reconnect reliably on every unplug/replug
 - [ ] **Audio optional polish:** test headphones, mic, and earpiece-only call route; optionally add `tas2560_aac.bin` tuning file
 - [x] **Modem remoteproc + `rmtfs` auto-start:**
   - Enabled built-in `CONFIG_QCOM_RMTFS_MEM=y` (`/dev/qcom_rmtfs_mem1`) in `arch/arm64/configs/ohos7_oxygen.config`
