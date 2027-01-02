@@ -320,6 +320,7 @@
 };
 
 &cci {
+	pinctrl-names = "default";
 	pinctrl-0 = <&cci0_default>,
 		    <&cci1_default>,
 		    <&camss_mclk0_default>,
