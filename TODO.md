@@ -41,7 +41,11 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
 - [ ] **Audio optional polish:** test headphones, mic, and earpiece-only call route; optionally add `tas2560_aac.bin` tuning file
-- [x] **Modem remoteproc auto-start:** added `4080000.remoteproc` to `oniro/oxygen_preinit.c`; verified all 3 remoteprocs (`4080000.remoteproc`, `c200000.remoteproc`, `a204000.remoteproc`) are `running` on boot (initial watchdog crash #1 auto-recovers cleanly)
+- [x] **Modem remoteproc + `rmtfs` auto-start:**
+  - Enabled built-in `CONFIG_QCOM_RMTFS_MEM=y` (`/dev/qcom_rmtfs_mem1`) in `arch/arm64/configs/ohos7_oxygen.config`
+  - Cross-compiled static `linux-msm/rmtfs` (`-DANDROID` pure sysfs, no `libudev`) to `/vendor/bin/rmtfs`
+  - Added `start_rmtfs()` (waiting for `/dev/qcom_rmtfs_mem1` and `/dev/block/by-name/{modemst1,modemst2,fsg,fsc}`) + `start_remoteproc_by_name("4080000.remoteproc", ...)` in `oniro/oxygen_preinit.c`
+  - **Verified on boot:** `rmtfs` (PID 199) and `hexagonrpcd` (PID 202) auto-launch, all 4 EFS partitions open `(0:0)`, and **zero `dog.c:1526` watchdog crashes**
 - [ ] **Modem OHOS telephony/RIL:** investigate QRTR/QMI ↔ `riladapter_host` integration (currently retries AT interface)
 - [x] **Camera kernel bring-up (`IMX386` rear 12MP, `S5K5E8` front 5MP, `DW9763` AF, `CAMSS`):**
   - Ported `drivers/media/i2c/imx386/` and `drivers/media/i2c/s5k5e8/` to Linux `6.6.12` (`init_cfg`, `v4l2_subdev_get_pad_*`, `pm_runtime_get_if_active`, `compat_link_freq_to_bitmap`) and enabled built-in `CAMSS`, `CCI`, `DW9768`, `IMX386`, `S5K5E8`

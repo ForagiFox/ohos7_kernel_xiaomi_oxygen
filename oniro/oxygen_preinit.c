@@ -640,13 +640,60 @@ static void start_hexagonrpcd(void)
     }
 }
 
+static void start_rmtfs(void)
+{
+    struct stat st;
+    if (stat("/vendor/bin/rmtfs", &st) != 0)
+        return;
+
+    int ready = 0;
+    for (int i = 0; i < 40; i++) {
+        if (stat("/dev/qcom_rmtfs_mem1", &st) == 0 &&
+            stat("/dev/block/by-name/modemst1", &st) == 0 &&
+            stat("/dev/block/by-name/modemst2", &st) == 0 &&
+            stat("/dev/block/by-name/fsg", &st) == 0 &&
+            stat("/dev/block/by-name/fsc", &st) == 0) {
+            ready = 1;
+            break;
+        }
+        usleep(250000);
+    }
+    if (!ready) {
+        klog("<4>[oxygen_rmtfs] /dev/qcom_rmtfs_mem1 or by-name EFS not ready\n");
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int lfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        if (lfd >= 0) {
+            dup2(lfd, 1);
+            dup2(lfd, 2);
+            close(lfd);
+        }
+        char *const argv[] = {
+            "/vendor/bin/rmtfs",
+            "-P",
+            "-o", "/dev/block/by-name",
+            "-s",
+            NULL
+        };
+        execv(argv[0], argv);
+        _exit(127);
+    } else if (pid > 0) {
+        klog("<5>[oxygen_rmtfs] started rmtfs for Modem EFS\n");
+        usleep(500000);
+    }
+}
+
 static void start_wcnss_remoteproc(void)
 {
     (void)write_sys_str("/sys/module/firmware_class/parameters/path", "/vendor/firmware");
 
-    /* Start WCNSS (Wi-Fi/BT), ADSP (Audio), and Modem by name. */
+    /* Start WCNSS (Wi-Fi/BT), ADSP (Audio), rmtfs, and Modem by name. */
     start_remoteproc_by_name("a204000.remoteproc", "/vendor/firmware/wcnss.mdt", "WCNSS");
     start_remoteproc_by_name("c200000.remoteproc", "/vendor/firmware/adsp.mdt", "ADSP");
+    start_rmtfs();
     start_remoteproc_by_name("4080000.remoteproc", "/vendor/firmware/modem.mdt", "MODEM");
     start_hexagonrpcd();
 
