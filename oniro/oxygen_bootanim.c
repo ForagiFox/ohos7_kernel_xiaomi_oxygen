@@ -267,7 +267,7 @@ int main(int argc, char **argv)
 	uint64_t frame_ns = 1000000000ULL / fps;
 	uint64_t start_ns = now_ns();
 	uint64_t max_ns = 45ULL * 1000000000ULL;
-	uint32_t loop_idx = 0;
+	uint32_t loop_idx = (valid_frames > 35) ? 28 : 0;
 	uint32_t shown = 0;
 
 	while (g_running) {
@@ -289,8 +289,8 @@ int main(int argc, char **argv)
 		if (loop_idx >= valid_frames) {
 			if (once)
 				break;
-			/* Loop after initial animation settles */
-			loop_idx = (valid_frames > 30) ? (valid_frames - 30) : 0;
+			/* Loop bright final logo frames */
+			loop_idx = (valid_frames > 45) ? (valid_frames - 45) : 0;
 		}
 
 		uint64_t elapsed = now_ns() - t0;
