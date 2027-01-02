@@ -201,11 +201,13 @@
 	pinctrl-0 = <&cdc_pdm_lines_act
 		     &cdc_pdm_lines_2_act
 		     &cdc_pdm_comp_lines_act
-		     &pri_mi2s_default>;
+		     &pri_mi2s_default
+		     &tlmm_pri_ws_default>;
 	pinctrl-1 = <&cdc_pdm_lines_sus
 		     &cdc_pdm_lines_2_sus
 		     &cdc_pdm_comp_lines_sus
-		     &pri_mi2s_sleep>;
+		     &pri_mi2s_sleep
+		     &tlmm_pri_ws_default>;
 
 	status = "okay";
 

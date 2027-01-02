@@ -25,21 +25,22 @@ Status as of `main` (kernel `6.6.12-ohos7-oxygen`).
   - Updated `oniro/oxygen_preinit.c` to start WCNSS (`a204000.remoteproc`) and ADSP (`c200000.remoteproc`) by name (fixing `remoteproc0` shift) and auto-bind `1d00000.venus`
   - Applied `nura-drivers` patches: `dw9768` (`dongwoon,dw9763`), `leds-aw2013` (no writes while off), and `camss` MSM8953 (`200/266.67 MHz` CSIPHY timer only)
   - Verified on boot: `wlan0`, `hci0`, `ADSP` (`running`), `Venus` (`/dev/video0`, `/dev/video1`), `white:indicator` (`aw2013`) all live; Modem (`4080000.remoteproc`) verified bootable live
-- [x] **Audio kernel & FastRPC bring-up (`nura-drivers` phase 2 — `tas2560` + `qdsp6` + `hexagonrpcd`):**
+- [x] **Audio kernel, FastRPC & speaker bring-up (`nura-drivers` phase 2 — `tas2560` + `qdsp6` + `hexagonrpcd`):**
   - Ported `sound/soc/codecs/tas2560.c` (using `mutex_init()` for Linux `6.6.12`) and wired `SND_SOC_TAS2560` into Kconfig/Makefile
-  - Added `speaker_amp@4c` (reset GPIO 20), `earpiece_amp@4f` (reset GPIO 127), `quinary-mi2s` RX/TX DAI links, and `fastrpc` (`adsp`) node in `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts`
+  - Added `speaker_amp@4c` (reset GPIO 20), `earpiece_amp@4f` (reset GPIO 127), `quinary-mi2s` RX/TX DAI links, `tlmm_pri_ws_default` (`gpio92` / `pri_mi2s_ws` Word Select clock), and `fastrpc` (`adsp`) node in `arch/arm64/boot/dts/qcom/msm8953-xiaomi-oxygen.dts`
   - Built-in `QCOM_APR`, `SND_SOC_APQ8016_SBC`, `SND_SOC_QDSP6`, `SND_SOC_QDSP6_Q6VOICE`, `SND_SOC_MSM8916_WCD_ANALOG/DIGITAL`, `SND_SOC_TAS2560`
   - Cross-compiled static `linux-msm/hexagonrpc` (`hexagonrpcd`) to `/vendor/bin/hexagonrpcd` and auto-launched it from `oniro/oxygen_preinit.c` as soon as `/dev/fastrpc-adsp` appears on ADSP boot
-  - Verified on real hardware: `0 [xiaomioxygen]: xiaomi-oxygen`, `0-004c`/`0-004f` probed, `hexagonrpcd` PID 202 live, and `aplay -D hw:0,2 /data/local/tmp/test440.wav` completed cleanly with **`APLAY RC=0`** (no `-110` timeout; ADSP requested `tas2560_aac.bin`)
+  - Updated live `/vendor/etc/hdfconfig/alsa_paths.json` Speaker routes from generic WCD (`PRI_MI2S_RX` / `SPK DAC Switch`) to TAS2560 (`QUIN_MI2S_RX` + `Speaker Amp*` / `Earpiece Amp*`)
+  - **Verified audible on real hardware:** `aplay -D hw:0,2 /data/local/tmp/test440.wav` plays clean 440 Hz tone from Mi Max 2 loudspeaker (even without `tas2560_aac.bin`)
 
 ## Next / Pending
 - [ ] **Real `s2idle` auto-sleep:** override `/vendor/etc/power_config/power_suspend.json` (`action: 0` → `1`) and test sleep/wakeup cycle
 - [ ] **Recents key binding (optional):** map left capacitive button (`KEY_MENU` / `2067`) to OHOS SceneBoard Overview/Recents
 - [ ] **USB `hdc` reconnect bug:** after unplugging and replugging USB, Mi Max 2 stops re-enumerating (`12d1:5000`) until reboot
-- [ ] **Audio userspace polish:** confirm audible output on `hw:0,2`, optionally add `tas2560_aac.bin` tuning file, and wire OHOS `audio_host` / ALSA permissions (`chown system:audio /dev/snd/*`)
+- [ ] **Audio OHOS userspace polish:** verify system/app playback via `audio_host` (`hw:0,0` → `QUIN_MI2S_RX` + updated `alsa_paths.json`), test headphones/mic/earpiece-only call route, and optionally add `tas2560_aac.bin` tuning file
 - [ ] **Camera (IMX386 rear 12MP, S5K5E8 front 5MP, PMI8950 rear LED torch):** port `imx386.c`, `s5k5e8.c`, `leds-qcom-pmi8950-torch.c` + DTS from [`sv1sjp/mi-max2-oxygen-msm8953-nura-drivers`](https://github.com/sv1sjp/mi-max2-oxygen-msm8953-nura-drivers)
 - [ ] **Modem (SIM / calls / SMS / mobile data):** auto-start `4080000.remoteproc` + OHOS telephony/RIL integration
-- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, and `libbt_vendor.z.so` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
+- [ ] **Cleanup:** persist `hardware_emulator.para`, `<dpi>360</dpi>`, patched `libdisplay_composer_vendor.z.so`, patched `libgallium_dri.so` (GMEM loop fix), `wcnss.*`/`venus.*`/`adsp.*`/`modem.*`, `libbt_vendor.z.so`, `/vendor/bin/hexagonrpcd`, and updated `alsa_paths.json` in `vendor-oxygen.img.zst`; optional quiet kernel console once bring-up stabilizes
 
 ## Deferred (waiting on mainline drivers)
 - [ ] **Sensors:** deferred until mainline MSM8953 support is ready
