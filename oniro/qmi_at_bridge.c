@@ -3,18 +3,20 @@
  * on Xiaomi Mi Max 2 (oxygen / MSM8953).
  *
  * Bridges standard AT commands issued by OHOS libril_vendor.z.so (/dev/ttyUSB0)
- * directly to the real MSM8953 modem's QMI DMS/NAS/UIM services over AF_QIPCRTR.
- *
- * Currently supported QMI queries:
- *   - DMS (service 2): Get Device Serial Numbers (IMEI / IMEISV), MFR, Model, Rev
- *   - UIM (service 11): Get Card Status (SIM presence/state)
- *   - NAS (service 3): Get Signal Strength, Get Serving System (operator/reg)
+ * directly to the real MSM8953 modem's QMI services over AF_QIPCRTR:
+ *   - DMS   (service 2): IMEI, IMEISV, MEID, MFR, Model, Baseband Rev
+ *   - NAS   (service 3): Signal Strength (CSQ/HCSQ), Serving System (CREG/COPS)
+ *   - UIM   (service 11): Card Status (SIM presence)
+ *   - VOICE (service 9): Dial (ATD;), Answer (ATA), Hangup (ATH/CHLD), List (CLCC)
+ *   - WMS   (service 5): Raw GW-PP PDU SMS send (AT+CMGS=<len> -> > <hex>^Z)
+ *   - WDS   (service 1): Start/Stop Data (AT+CGDCONT, AT^NDISDUP, AT^DHCP?, AT+CGACT?)
  *
  * Cross-compile (static, zero external libs):
  *   aarch64-linux-gnu-gcc -static -O2 -Wall -o qmi_at_bridge qmi_at_bridge.c
  */
 
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/qrtr.h>
@@ -30,23 +32,44 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define QMI_SVC_DMS 2
-#define QMI_SVC_NAS 3
-#define QMI_SVC_UIM 11
+#define QMI_SVC_WDS   1
+#define QMI_SVC_DMS   2
+#define QMI_SVC_NAS   3
+#define QMI_SVC_WMS   5
+#define QMI_SVC_VOICE 9
+#define QMI_SVC_UIM   11
 
+/* DMS */
 #define QMI_DMS_GET_MFR            0x0021
 #define QMI_DMS_GET_MODEL          0x0022
 #define QMI_DMS_GET_REV            0x0023
 #define QMI_DMS_GET_SERIAL_NUMBERS 0x0025
 
+/* NAS */
 #define QMI_NAS_GET_SIGNAL_STRENGTH 0x0020
 #define QMI_NAS_GET_SERVING_SYSTEM  0x0024
 
-#define QMI_UIM_GET_CARD_STATUS     0x002f
+/* UIM */
+#define QMI_UIM_GET_CARD_STATUS 0x002f
+
+/* VOICE */
+#define QMI_VOICE_DIAL_CALL         0x0020
+#define QMI_VOICE_END_CALL          0x0021
+#define QMI_VOICE_ANSWER_CALL       0x0022
+#define QMI_VOICE_GET_ALL_CALL_INFO 0x002f
+
+/* WMS */
+#define QMI_WMS_RAW_SEND 0x0020
+
+/* WDS */
+#define QMI_WDS_START_NETWORK_IF 0x0020
+#define QMI_WDS_STOP_NETWORK_IF  0x0021
+#define QMI_WDS_GET_CUR_SETTINGS 0x002d
 
 #define PTY_LINK_PATH "/dev/ttyUSB0"
 
 static volatile sig_atomic_t g_running = 1;
+static uint16_t g_txn = 1;
 
 static void on_sig(int sig)
 {
@@ -59,13 +82,39 @@ static uint16_t get_le16(const uint8_t *p)
 	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
+static uint32_t get_le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static void put_le16(uint8_t *p, uint16_t v)
 {
 	p[0] = v & 0xff;
 	p[1] = (v >> 8) & 0xff;
 }
 
-/* Look up a QMI service via kernel QRTR nameserver (port QRTR_PORT_CTRL). */
+static void put_le32(uint8_t *p, uint32_t v)
+{
+	p[0] = v & 0xff;
+	p[1] = (v >> 8) & 0xff;
+	p[2] = (v >> 16) & 0xff;
+	p[3] = (v >> 24) & 0xff;
+}
+
+static size_t tlv_append(uint8_t *buf, size_t off, size_t cap,
+			 uint8_t type, const void *val, uint16_t len)
+{
+	if (off + 3 + len > cap)
+		return off;
+	buf[off++] = type;
+	put_le16(buf + off, len);
+	off += 2;
+	if (len > 0 && val)
+		memcpy(buf + off, val, len);
+	return off + len;
+}
+
 static int qrtr_lookup_svc(uint32_t service, struct sockaddr_qrtr *out)
 {
 	int fd = socket(AF_QIPCRTR, SOCK_DGRAM, 0);
@@ -113,7 +162,6 @@ static int qrtr_lookup_svc(uint32_t service, struct sockaddr_qrtr *out)
 	return found;
 }
 
-/* Send a simple QMI request (no TLVs) and receive response payload (after QMI header). */
 static int qmi_txn(uint32_t service, uint16_t msg_id, uint16_t txn_id,
 		   const uint8_t *req_tlvs, uint16_t req_tlv_len,
 		   uint8_t *resp_buf, size_t resp_cap)
@@ -126,16 +174,10 @@ static int qmi_txn(uint32_t service, uint16_t msg_id, uint16_t txn_id,
 	if (fd < 0)
 		return -errno;
 
-	struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+	struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-	/* Standard QMI service message header (7 bytes):
-	 * [0] type (0x00 = request)
-	 * [1..2] txn_id (LE)
-	 * [3..4] msg_id (LE)
-	 * [5..6] tlv_len (LE)
-	 */
-	uint8_t req[256];
+	uint8_t req[1024];
 	if (7 + req_tlv_len > sizeof(req)) {
 		close(fd);
 		return -EINVAL;
@@ -155,10 +197,9 @@ static int qmi_txn(uint32_t service, uint16_t msg_id, uint16_t txn_id,
 
 	ssize_t n;
 	while ((n = recv(fd, resp_buf, resp_cap, 0)) >= 7) {
-		uint8_t type = resp_buf[0];
-		uint16_t rtxn = get_le16(resp_buf + 1);
-		uint16_t rmsg = get_le16(resp_buf + 3);
-		if (type == 0x02 && rtxn == txn_id && rmsg == msg_id) {
+		if (resp_buf[0] == 0x02 &&
+		    get_le16(resp_buf + 1) == txn_id &&
+		    get_le16(resp_buf + 3) == msg_id) {
 			close(fd);
 			return (int)n;
 		}
@@ -198,7 +239,8 @@ static bool qmi_result_ok(const uint8_t *resp, int resp_len)
 
 struct modem_info {
 	char imei[32];
-	char imeisv[16];
+	char imeisv[32];
+	char meid[32];
 	char mfr[64];
 	char model[64];
 	char rev[96];
@@ -206,9 +248,24 @@ struct modem_info {
 	int rssi_dbm;
 	int reg_state;
 	char operator_name[64];
-};
 
-static uint16_t g_txn = 1;
+	/* Voice state */
+	uint8_t last_call_id;
+
+	/* Data state */
+	char apn[64];
+	char ip_type[16];
+	uint32_t data_handle;
+	int data_active;
+	uint32_t ipv4_addr;
+	uint32_t ipv4_dns1;
+
+	/* SMS PDU prompt state */
+	int waiting_sms_pdu;
+	int sms_msg_ref;
+	char sms_pdu[1024];
+	size_t sms_pdu_len;
+};
 
 static void query_str_tlv(uint32_t svc, uint16_t msg_id, char *out, size_t cap)
 {
@@ -231,7 +288,14 @@ static void refresh_dms(struct modem_info *mi)
 	int n = qmi_txn(QMI_SVC_DMS, QMI_DMS_GET_SERIAL_NUMBERS, g_txn++, NULL, 0, buf, sizeof(buf));
 	if (n >= 7 && qmi_result_ok(buf, n)) {
 		uint16_t len = 0;
-		const uint8_t *v = qmi_find_tlv(buf, n, 0x11, &len); /* IMEI */
+		const uint8_t *v;
+
+		v = qmi_find_tlv(buf, n, 0x10, &len); /* MEID */
+		if (v && len > 0 && len < sizeof(mi->meid)) {
+			memcpy(mi->meid, v, len);
+			mi->meid[len] = '\0';
+		}
+		v = qmi_find_tlv(buf, n, 0x11, &len); /* IMEI */
 		if (v && len > 0 && len < sizeof(mi->imei)) {
 			memcpy(mi->imei, v, len);
 			mi->imei[len] = '\0';
@@ -255,12 +319,9 @@ static void refresh_uim(struct modem_info *mi)
 		return;
 	uint16_t len = 0;
 	const uint8_t *v = qmi_find_tlv(buf, n, 0x10, &len);
-	/* TLV 0x10: index_gw_pri(2) index_1x(2) index_gw_sec(2) index_1x_sec(2) num_slots(1) [card_state(1)...] */
 	if (v && len >= 10) {
 		uint8_t num_slots = v[8];
-		mi->sim_present = 0;
-		if (num_slots > 0 && len >= 10)
-			mi->sim_present = (v[9] == 1) ? 1 : 0; /* 1 = PRESENT */
+		mi->sim_present = (num_slots > 0 && v[9] == 1) ? 1 : 0;
 	}
 }
 
@@ -280,8 +341,8 @@ static void refresh_nas(struct modem_info *mi)
 		uint16_t len = 0;
 		const uint8_t *v = qmi_find_tlv(buf, n, 0x01, &len);
 		if (v && len >= 1)
-			mi->reg_state = v[0]; /* 1 = REGISTERED */
-		v = qmi_find_tlv(buf, n, 0x12, &len); /* current_plmn */
+			mi->reg_state = v[0];
+		v = qmi_find_tlv(buf, n, 0x12, &len);
 		if (v && len >= 5) {
 			uint8_t dlen = v[4];
 			if (5 + dlen <= len && dlen > 0) {
@@ -291,6 +352,129 @@ static void refresh_nas(struct modem_info *mi)
 			}
 		}
 	}
+}
+
+static int hex_nibble(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static int send_sms_pdu_qmi(struct modem_info *mi, const char *hex)
+{
+	uint8_t raw[300];
+	size_t raw_len = 0;
+	while (hex[0] && hex[1] && raw_len < sizeof(raw)) {
+		int hi = hex_nibble(hex[0]);
+		int lo = hex_nibble(hex[1]);
+		if (hi < 0 || lo < 0)
+			break;
+		raw[raw_len++] = (uint8_t)((hi << 4) | lo);
+		hex += 2;
+	}
+	if (raw_len == 0)
+		return -EINVAL;
+
+	/* QMI_WMS_RAW_SEND TLV 0x01: format(1=0x06 GW_PP) + len(2 LE) + pdu[] */
+	uint8_t msg_tlv[304];
+	msg_tlv[0] = 0x06;
+	put_le16(msg_tlv + 1, (uint16_t)raw_len);
+	memcpy(msg_tlv + 3, raw, raw_len);
+
+	uint8_t req[320];
+	size_t req_len = tlv_append(req, 0, sizeof(req), 0x01, msg_tlv, (uint16_t)(3 + raw_len));
+
+	uint8_t resp[256];
+	int n = qmi_txn(QMI_SVC_WMS, QMI_WMS_RAW_SEND, g_txn++, req, (uint16_t)req_len, resp, sizeof(resp));
+	if (n < 7 || !qmi_result_ok(resp, n))
+		return -EIO;
+
+	uint16_t len = 0;
+	const uint8_t *v = qmi_find_tlv(resp, n, 0x01, &len);
+	if (v && len >= 2)
+		mi->sms_msg_ref = get_le16(v);
+	else
+		mi->sms_msg_ref++;
+	return 0;
+}
+
+static int voice_dial_qmi(struct modem_info *mi, const char *number)
+{
+	uint8_t req[128];
+	uint8_t call_type = 0x00; /* voice */
+	size_t off = 0;
+	off = tlv_append(req, off, sizeof(req), 0x01, number, (uint16_t)strlen(number));
+	off = tlv_append(req, off, sizeof(req), 0x10, &call_type, 1);
+
+	uint8_t resp[256];
+	int n = qmi_txn(QMI_SVC_VOICE, QMI_VOICE_DIAL_CALL, g_txn++, req, (uint16_t)off, resp, sizeof(resp));
+	if (n < 7 || !qmi_result_ok(resp, n))
+		return -EIO;
+
+	uint16_t len = 0;
+	const uint8_t *v = qmi_find_tlv(resp, n, 0x10, &len);
+	if (v && len >= 1)
+		mi->last_call_id = v[0];
+	return 0;
+}
+
+static int voice_call_action_qmi(uint16_t msg_id, uint8_t call_id)
+{
+	uint8_t req[16];
+	size_t off = tlv_append(req, 0, sizeof(req), 0x01, &call_id, 1);
+	uint8_t resp[256];
+	int n = qmi_txn(QMI_SVC_VOICE, msg_id, g_txn++, req, (uint16_t)off, resp, sizeof(resp));
+	return (n >= 7 && qmi_result_ok(resp, n)) ? 0 : -EIO;
+}
+
+static int data_start_qmi(struct modem_info *mi)
+{
+	uint8_t req[128];
+	size_t off = 0;
+	if (mi->apn[0])
+		off = tlv_append(req, off, sizeof(req), 0x14, mi->apn, (uint16_t)strlen(mi->apn));
+
+	uint8_t resp[256];
+	int n = qmi_txn(QMI_SVC_WDS, QMI_WDS_START_NETWORK_IF, g_txn++, req, (uint16_t)off, resp, sizeof(resp));
+	if (n < 7 || !qmi_result_ok(resp, n))
+		return -EIO;
+
+	uint16_t len = 0;
+	const uint8_t *v = qmi_find_tlv(resp, n, 0x01, &len);
+	if (v && len >= 4)
+		mi->data_handle = get_le32(v);
+	mi->data_active = 1;
+
+	/* Fetch IPv4 settings (best-effort) */
+	uint32_t mask = 0x00001c10; /* IPv4 addr + DNS */
+	uint8_t sreq[16];
+	size_t soff = tlv_append(sreq, 0, sizeof(sreq), 0x10, &mask, 4);
+	n = qmi_txn(QMI_SVC_WDS, QMI_WDS_GET_CUR_SETTINGS, g_txn++, sreq, (uint16_t)soff, resp, sizeof(resp));
+	if (n >= 7 && qmi_result_ok(resp, n)) {
+		v = qmi_find_tlv(resp, n, 0x1e, &len);
+		if (v && len >= 4)
+			mi->ipv4_addr = get_le32(v);
+		v = qmi_find_tlv(resp, n, 0x15, &len);
+		if (v && len >= 4)
+			mi->ipv4_dns1 = get_le32(v);
+	}
+	return 0;
+}
+
+static int data_stop_qmi(struct modem_info *mi)
+{
+	uint8_t req[16];
+	uint8_t hbuf[4];
+	put_le32(hbuf, mi->data_handle);
+	size_t off = tlv_append(req, 0, sizeof(req), 0x01, hbuf, 4);
+	uint8_t resp[256];
+	int n = qmi_txn(QMI_SVC_WDS, QMI_WDS_STOP_NETWORK_IF, g_txn++, req, (uint16_t)off, resp, sizeof(resp));
+	mi->data_active = 0;
+	mi->data_handle = 0;
+	mi->ipv4_addr = 0;
+	return (n >= 7 && qmi_result_ok(resp, n)) ? 0 : -EIO;
 }
 
 static void write_all(int fd, const char *s)
@@ -307,33 +491,14 @@ static void write_all(int fd, const char *s)
 
 static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 {
-	char out[256];
+	char out[512];
 
 	while (*cmd == ' ' || *cmd == '\t')
 		cmd++;
 	if (*cmd == '\0')
 		return;
 
-	if (strcasecmp(cmd, "AT") == 0 ||
-	    strncasecmp(cmd, "ATE", 3) == 0 ||
-	    strncasecmp(cmd, "ATV", 3) == 0 ||
-	    strncasecmp(cmd, "ATQ", 3) == 0 ||
-	    strncasecmp(cmd, "AT+CMEE=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CMGF=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CNMI=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CREG=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CGREG=", 9) == 0 ||
-	    strncasecmp(cmd, "AT+CEREG=", 9) == 0 ||
-	    strncasecmp(cmd, "AT+CTZU=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CLIP=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+COPS=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CFUN=", 8) == 0 ||
-	    strncasecmp(cmd, "AT+CSCS=", 8) == 0 ||
-	    strncasecmp(cmd, "AT^", 3) == 0) {
-		write_all(pty_fd, "\r\nOK\r\n");
-		return;
-	}
-
+	/* Identity */
 	if (strcasecmp(cmd, "AT+CGSN") == 0 || strcasecmp(cmd, "AT+GSN") == 0 ||
 	    strcasecmp(cmd, "AT+CGSN=1") == 0) {
 		if (!mi->imei[0])
@@ -346,7 +511,31 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		}
 		return;
 	}
-
+	if (strcasecmp(cmd, "AT+CGSN=2") == 0) {
+		if (!mi->imeisv[0])
+			refresh_dms(mi);
+		if (mi->imeisv[0]) {
+			snprintf(out, sizeof(out), "\r\n%s\r\n\r\nOK\r\n", mi->imeisv);
+			write_all(pty_fd, out);
+		} else {
+			write_all(pty_fd, "\r\nERROR\r\n");
+		}
+		return;
+	}
+	if (strcasecmp(cmd, "AT+MEID") == 0) {
+		if (!mi->meid[0])
+			refresh_dms(mi);
+		if (mi->meid[0]) {
+			snprintf(out, sizeof(out), "\r\n+MEID: %s\r\n\r\nOK\r\n", mi->meid);
+			write_all(pty_fd, out);
+		} else if (mi->imei[0]) {
+			snprintf(out, sizeof(out), "\r\n+MEID: %s\r\n\r\nOK\r\n", mi->imei);
+			write_all(pty_fd, out);
+		} else {
+			write_all(pty_fd, "\r\nERROR\r\n");
+		}
+		return;
+	}
 	if (strcasecmp(cmd, "AT+CGMI") == 0 || strcasecmp(cmd, "AT+GMI") == 0) {
 		if (!mi->mfr[0])
 			refresh_dms(mi);
@@ -354,7 +543,6 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+CGMM") == 0 || strcasecmp(cmd, "AT+GMM") == 0) {
 		if (!mi->model[0])
 			refresh_dms(mi);
@@ -362,7 +550,6 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+CGMR") == 0 || strcasecmp(cmd, "AT+GMR") == 0) {
 		if (!mi->rev[0])
 			refresh_dms(mi);
@@ -371,20 +558,21 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		return;
 	}
 
+	/* SIM & Radio state */
 	if (strcasecmp(cmd, "AT+CFUN?") == 0) {
 		write_all(pty_fd, "\r\n+CFUN: 1\r\n\r\nOK\r\n");
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+CPIN?") == 0) {
 		refresh_uim(mi);
 		if (mi->sim_present)
 			write_all(pty_fd, "\r\n+CPIN: READY\r\n\r\nOK\r\n");
 		else
-			write_all(pty_fd, "\r\n+CME ERROR: 10\r\n"); /* SIM not inserted */
+			write_all(pty_fd, "\r\n+CME ERROR: 10\r\n");
 		return;
 	}
 
+	/* Signal & Registration */
 	if (strcasecmp(cmd, "AT+CSQ") == 0) {
 		refresh_nas(mi);
 		int rssi_asu = 99;
@@ -397,7 +585,15 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
+	if (strcasecmp(cmd, "AT^HCSQ?") == 0) {
+		refresh_nas(mi);
+		if (mi->reg_state == 1)
+			snprintf(out, sizeof(out), "\r\n^HCSQ:\"LTE\",50,30,100,20\r\n\r\nOK\r\n");
+		else
+			snprintf(out, sizeof(out), "\r\n^HCSQ:\"NOSERVICE\"\r\n\r\nOK\r\n");
+		write_all(pty_fd, out);
+		return;
+	}
 	if (strcasecmp(cmd, "AT+CREG?") == 0) {
 		refresh_nas(mi);
 		snprintf(out, sizeof(out), "\r\n+CREG: 0,%d\r\n\r\nOK\r\n",
@@ -405,7 +601,6 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+CGREG?") == 0) {
 		refresh_nas(mi);
 		snprintf(out, sizeof(out), "\r\n+CGREG: 0,%d\r\n\r\nOK\r\n",
@@ -413,7 +608,6 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+CEREG?") == 0) {
 		refresh_nas(mi);
 		snprintf(out, sizeof(out), "\r\n+CEREG: 0,%d\r\n\r\nOK\r\n",
@@ -421,7 +615,6 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		write_all(pty_fd, out);
 		return;
 	}
-
 	if (strcasecmp(cmd, "AT+COPS?") == 0) {
 		refresh_nas(mi);
 		if (mi->reg_state == 1 && mi->operator_name[0])
@@ -432,12 +625,139 @@ static void handle_at(int pty_fd, struct modem_info *mi, const char *cmd)
 		return;
 	}
 
+	/* Voice calls (QMI Voice service 9) */
+	if (strncasecmp(cmd, "ATD", 3) == 0) {
+		char num[64];
+		size_t j = 0;
+		for (size_t i = 3; cmd[i] && cmd[i] != ';' && j < sizeof(num) - 1; i++)
+			num[j++] = cmd[i];
+		num[j] = '\0';
+		if (num[0] && voice_dial_qmi(mi, num) == 0)
+			write_all(pty_fd, "\r\nOK\r\n");
+		else
+			write_all(pty_fd, "\r\n+CME ERROR: 30\r\n");
+		return;
+	}
+	if (strcasecmp(cmd, "ATA") == 0) {
+		if (voice_call_action_qmi(QMI_VOICE_ANSWER_CALL, mi->last_call_id ? mi->last_call_id : 1) == 0)
+			write_all(pty_fd, "\r\nOK\r\n");
+		else
+			write_all(pty_fd, "\r\nERROR\r\n");
+		return;
+	}
+	if (strcasecmp(cmd, "ATH") == 0 || strcasecmp(cmd, "AT+CHUP") == 0 ||
+	    strncasecmp(cmd, "AT+CHLD=", 8) == 0) {
+		uint8_t cid = mi->last_call_id ? mi->last_call_id : 1;
+		if (strncasecmp(cmd, "AT+CHLD=1", 9) == 0 && isdigit((unsigned char)cmd[9]))
+			cid = (uint8_t)(cmd[9] - '0');
+		if (voice_call_action_qmi(QMI_VOICE_END_CALL, cid) == 0)
+			write_all(pty_fd, "\r\nOK\r\n");
+		else
+			write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
+	if (strcasecmp(cmd, "AT+CLCC") == 0) {
+		uint8_t resp[512];
+		int n = qmi_txn(QMI_SVC_VOICE, QMI_VOICE_GET_ALL_CALL_INFO, g_txn++, NULL, 0, resp, sizeof(resp));
+		if (n >= 7 && qmi_result_ok(resp, n)) {
+			uint16_t len = 0;
+			const uint8_t *v = qmi_find_tlv(resp, n, 0x01, &len);
+			if (v && len >= 1) {
+				uint8_t cnt = v[0];
+				size_t off = 1;
+				for (uint8_t i = 0; i < cnt && off + 7 <= len; i++) {
+					uint8_t cid = v[off];
+					uint8_t state = v[off + 1];
+					uint8_t dir = v[off + 3];
+					mi->last_call_id = cid;
+					snprintf(out, sizeof(out), "\r\n+CLCC: %u,%u,%u,0,0,\"\",129\r\n",
+						 cid, dir ? 1 : 0, state);
+					write_all(pty_fd, out);
+					off += 7;
+				}
+			}
+		}
+		write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
+
+	/* SMS (QMI WMS service 5) */
+	if (strncasecmp(cmd, "AT+CMGS=", 8) == 0) {
+		mi->waiting_sms_pdu = 1;
+		mi->sms_pdu_len = 0;
+		mi->sms_pdu[0] = '\0';
+		write_all(pty_fd, "\r\n> ");
+		return;
+	}
 	if (strcasecmp(cmd, "AT+CPMS?") == 0) {
 		write_all(pty_fd, "\r\n+CPMS: \"SM\",0,0,\"SM\",0,0,\"SM\",0,0\r\n\r\nOK\r\n");
 		return;
 	}
+	if (strcasecmp(cmd, "AT+CSCA?") == 0) {
+		write_all(pty_fd, "\r\n+CSCA: \"\",129\r\n\r\nOK\r\n");
+		return;
+	}
 
-	/* Default harmless OK for unknown init probes */
+	/* Mobile Data (QMI WDS service 1) */
+	if (strncasecmp(cmd, "AT+CGDCONT=", 11) == 0) {
+		const char *p = strchr(cmd, '"');
+		if (p) {
+			p++;
+			const char *e = strchr(p, '"');
+			if (e) {
+				size_t l = (size_t)(e - p);
+				if (l >= sizeof(mi->ip_type)) l = sizeof(mi->ip_type) - 1;
+				memcpy(mi->ip_type, p, l);
+				mi->ip_type[l] = '\0';
+				p = strchr(e + 1, '"');
+				if (p) {
+					p++;
+					e = strchr(p, '"');
+					if (e) {
+						l = (size_t)(e - p);
+						if (l >= sizeof(mi->apn)) l = sizeof(mi->apn) - 1;
+						memcpy(mi->apn, p, l);
+						mi->apn[l] = '\0';
+					}
+				}
+			}
+		}
+		write_all(pty_fd, "\r\nOK\r\n");
+		return;
+	}
+	if (strncasecmp(cmd, "AT^NDISDUP=", 11) == 0) {
+		const char *comma = strchr(cmd + 11, ',');
+		int enable = comma ? atoi(comma + 1) : 0;
+		if (enable) {
+			if (data_start_qmi(mi) == 0)
+				write_all(pty_fd, "\r\nOK\r\n");
+			else
+				write_all(pty_fd, "\r\n+CME ERROR: 30\r\n");
+		} else {
+			data_stop_qmi(mi);
+			write_all(pty_fd, "\r\nOK\r\n");
+		}
+		return;
+	}
+	if (strcasecmp(cmd, "AT+CGACT?") == 0) {
+		snprintf(out, sizeof(out), "\r\n+CGACT: 1,%d\r\n\r\nOK\r\n", mi->data_active);
+		write_all(pty_fd, out);
+		return;
+	}
+	if (strcasecmp(cmd, "AT^DHCP?") == 0) {
+		if (mi->data_active && mi->ipv4_addr) {
+			snprintf(out, sizeof(out),
+				 "\r\n^DHCP: %08X,FFFFFF00,%08X,%08X,%08X,%08X,0,0\r\n\r\nOK\r\n",
+				 mi->ipv4_addr, mi->ipv4_addr, mi->ipv4_addr,
+				 mi->ipv4_dns1, mi->ipv4_dns1);
+			write_all(pty_fd, out);
+		} else {
+			write_all(pty_fd, "\r\nERROR\r\n");
+		}
+		return;
+	}
+
+	/* Standard init/harmless OK */
 	write_all(pty_fd, "\r\nOK\r\n");
 }
 
@@ -478,7 +798,6 @@ int main(int argc, char **argv)
 	struct modem_info mi;
 	memset(&mi, 0, sizeof(mi));
 
-	/* Wait briefly for QMI DMS on boot */
 	for (int i = 0; i < 30; i++) {
 		refresh_dms(&mi);
 		if (mi.imei[0])
@@ -491,6 +810,7 @@ int main(int argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "--probe") == 0) {
 		printf("IMEI=%s\n", mi.imei);
 		printf("IMEISV=%s\n", mi.imeisv);
+		printf("MEID=%s\n", mi.meid);
 		printf("MFR=%s\n", mi.mfr);
 		printf("MODEL=%s\n", mi.model);
 		printf("REV=%s\n", mi.rev);
@@ -510,8 +830,11 @@ int main(int argc, char **argv)
 		fprintf(stderr, "failed to create PTY %s\n", PTY_LINK_PATH);
 		return 1;
 	}
-	fprintf(stderr, "[qmi_at_bridge] %s -> %s (IMEI=%s SIM=%d)\n",
-		PTY_LINK_PATH, slave_path, mi.imei[0] ? mi.imei : "unknown", mi.sim_present);
+	fprintf(stderr, "[qmi_at_bridge] %s -> %s (IMEI=%s IMEISV=%s SIM=%d)\n",
+		PTY_LINK_PATH, slave_path,
+		mi.imei[0] ? mi.imei : "unknown",
+		mi.imeisv[0] ? mi.imeisv : "unknown",
+		mi.sim_present);
 
 	char line[512];
 	size_t llen = 0;
@@ -535,6 +858,27 @@ int main(int argc, char **argv)
 		}
 		for (ssize_t i = 0; i < n; i++) {
 			char c = buf[i];
+			if (mi.waiting_sms_pdu) {
+				if (c == 0x1a) { /* Ctrl-Z: submit PDU */
+					mi.sms_pdu[mi.sms_pdu_len] = '\0';
+					mi.waiting_sms_pdu = 0;
+					char out[64];
+					if (send_sms_pdu_qmi(&mi, mi.sms_pdu) == 0) {
+						snprintf(out, sizeof(out), "\r\n+CMGS: %d\r\n\r\nOK\r\n", mi.sms_msg_ref);
+						write_all(mfd, out);
+					} else {
+						write_all(mfd, "\r\n+CMS ERROR: 500\r\n");
+					}
+					mi.sms_pdu_len = 0;
+				} else if (c == 0x1b) { /* ESC: cancel */
+					mi.waiting_sms_pdu = 0;
+					mi.sms_pdu_len = 0;
+					write_all(mfd, "\r\nOK\r\n");
+				} else if (c != '\r' && c != '\n' && mi.sms_pdu_len < sizeof(mi.sms_pdu) - 1) {
+					mi.sms_pdu[mi.sms_pdu_len++] = c;
+				}
+				continue;
+			}
 			if (c == '\r' || c == '\n') {
 				if (llen > 0) {
 					line[llen] = '\0';
